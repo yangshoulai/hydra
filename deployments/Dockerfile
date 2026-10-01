@@ -11,7 +11,8 @@ ENV APP_VERSION=${VERSION}
 
 COPY frontend/package*.json frontend/pnpm-lock.yaml ./
 COPY frontend/.npmrc ./
-RUN npm install -g pnpm && pnpm install --frozen-lockfile
+# 固定与本地验证一致的版本，避免包管理器升级改变构建脚本策略。
+RUN npm install -g pnpm@10.26.0 && pnpm install --frozen-lockfile
 
 COPY frontend/ ./
 RUN pnpm exec vue-tsc -b && pnpm exec vite build
