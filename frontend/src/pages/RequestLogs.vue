@@ -15,6 +15,7 @@
         </div>
         <div class="table-toolbar__actions">
           <n-switch v-model:value="autoRefresh" size="small" aria-label="自动刷新日志" /><span class="selection-summary">自动刷新</span>
+          <n-button size="small" type="error" secondary :loading="deleting" @click="handleDeleteAll">删除全部</n-button>
  <n-button size="small" @click="handleReset">重置</n-button>
           <n-button size="small" type="primary" @click="handleSearch">刷新</n-button>
         </div>
@@ -334,6 +335,22 @@ const columns = computed<DataTableColumns<RequestLog>>(() => [
     ellipsis: {tooltip: true},
     render: (row) => row.client_ip || '—',
   },
+  {
+    title: '操作',
+    key: 'actions',
+    width: 92,
+    fixed: 'right',
+    render: (row) => h(NButton, {
+      size: 'tiny',
+      type: 'error',
+      secondary: true,
+      disabled: row.processing_status === 'pending',
+      onClick: (event: MouseEvent) => {
+        event.stopPropagation()
+        handleDeleteSingle(row)
+      },
+    }, {default: () => '删除'}),
+  },
 ])
 
 function rowProps(row: RequestLog) {
@@ -464,6 +481,51 @@ async function handleDeleteSelected() {
         await loadLogs()
       } catch (err) {
         toastApiError(err, '删除失败')
+      } finally {
+        deleting.value = false
+      }
+    },
+  })
+}
+
+function handleDeleteSingle(row: RequestLog) {
+  feedback.dialog?.warning({
+    title: '确认删除请求日志',
+    content: '删除后会同时移除请求详情、上游调用记录和对应的日志文件，且无法恢复。',
+    positiveText: '确认删除',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      deleting.value = true
+      try {
+        const res = await requestLogService.delete([row.id])
+        checkedRowKeys.value = checkedRowKeys.value.filter(id => id !== row.id)
+        feedback.message?.success(`已删除 ${res.deleted_count} 条请求日志`)
+        await loadLogs()
+      } catch (err) {
+        toastApiError(err, '删除失败')
+      } finally {
+        deleting.value = false
+      }
+    },
+  })
+}
+
+function handleDeleteAll() {
+  feedback.dialog?.warning({
+    title: '确认删除全部请求日志',
+    content: '将删除所有已完成或已中断的请求日志、请求详情、上游调用记录和对应日志文件。处理中请求不会删除，此操作无法恢复。',
+    positiveText: '删除全部',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      deleting.value = true
+      try {
+        const res = await requestLogService.deleteAll()
+        checkedRowKeys.value = []
+        pagination.page = 1
+        feedback.message?.success(`已删除 ${res.deleted_count} 条请求日志`)
+        await loadLogs()
+      } catch (err) {
+        toastApiError(err, '删除全部请求日志失败')
       } finally {
         deleting.value = false
       }

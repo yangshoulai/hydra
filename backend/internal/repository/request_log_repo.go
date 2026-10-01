@@ -254,7 +254,9 @@ func (r *RequestLogRepository) List(ctx context.Context, filter *RequestLogFilte
 		return nil, 0, err
 	}
 
-	orderBy := "created_at DESC"
+	// created_at 的精度不足以区分同一时间窗口内到达的请求，必须追加自增 ID
+	// 作为稳定的次级排序，否则 SQLite 可能把最新记录排到当前页之后。
+	orderBy := "created_at DESC, id DESC"
 	if filter.SortBy != "" {
 		col := "created_at"
 		switch strings.ToLower(filter.SortBy) {
@@ -267,7 +269,11 @@ func (r *RequestLogRepository) List(ctx context.Context, filter *RequestLogFilte
 		if strings.ToLower(filter.SortOrder) == "asc" {
 			direction = "ASC"
 		}
-		orderBy = col + " " + direction
+		secondaryDirection := "DESC"
+		if direction == "ASC" {
+			secondaryDirection = "ASC"
+		}
+		orderBy = col + " " + direction + ", id " + secondaryDirection
 	}
 
 	var items []*models.RequestLog
@@ -442,6 +448,40 @@ func (r *RequestLogRepository) DeleteByIDs(ctx context.Context, ids []uint) (int
 	})
 
 	return deleted, err
+}
+
+// DeleteAll 删除所有已完成或已中断的请求日志，并返回待清理的 Trace ID。
+func (r *RequestLogRepository) DeleteAll(ctx context.Context) ([]string, int64, error) {
+	var traceIDs []string
+	var deleted int64
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var logs []*models.RequestLog
+		if err := tx.Select("id", "trace_id").Where("processing_status <> ?", "pending").Find(&logs).Error; err != nil {
+			return err
+		}
+		if len(logs) == 0 {
+			return nil
+		}
+		ids := make([]uint, 0, len(logs))
+		traceIDs = make([]string, 0, len(logs))
+		for _, item := range logs {
+			ids = append(ids, item.ID)
+			traceIDs = append(traceIDs, item.TraceID)
+		}
+		if err := tx.Where("trace_id IN ?", traceIDs).Delete(&models.RequestLogAttempt{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("trace_id IN ?", traceIDs).Delete(&models.RequestLogDetail{}).Error; err != nil {
+			return err
+		}
+		res := tx.Where("id IN ?", ids).Delete(&models.RequestLog{})
+		if res.Error != nil {
+			return res.Error
+		}
+		deleted = res.RowsAffected
+		return nil
+	})
+	return traceIDs, deleted, err
 }
 
 func (r *RequestLogRepository) TraceIDsByIDs(ctx context.Context, ids []uint) ([]string, error) {

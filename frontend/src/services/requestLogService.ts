@@ -174,6 +174,11 @@ class RequestLogService {
     })
     return res.data
   }
+
+  async deleteAll(): Promise<DeleteRequestLogsResponse> {
+    const res = await apiClient.delete<DeleteRequestLogsResponse>('/admin/api/request-logs/all')
+    return res.data
+  }
 }
 
 export const requestLogService = new RequestLogService()

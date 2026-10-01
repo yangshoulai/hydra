@@ -230,12 +230,29 @@ func (h *RequestLogHandler) DeleteRequestLogs(c *gin.Context) {
 	})
 }
 
+// DeleteAllRequestLogs 删除所有已完成或已中断的请求日志及其报文文件。
+func (h *RequestLogHandler) DeleteAllRequestLogs(c *gin.Context) {
+	traceIDs, deleted, err := h.repo.DeleteAll(c.Request.Context())
+	if err != nil {
+		h.logger.Warn("删除全部请求日志失败", slog.String("error", err.Error()))
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "删除全部请求日志失败"})
+		return
+	}
+	for _, traceID := range traceIDs {
+		if err := h.files.RemoveTrace(traceID); err != nil {
+			h.logger.Warn("删除请求日志文件失败", slog.String("trace_id", traceID), slog.String("error", err.Error()))
+		}
+	}
+	c.JSON(http.StatusOK, gin.H{"deleted_count": deleted})
+}
+
 // RegisterRoutes 注册请求日志路由
 func (h *RequestLogHandler) RegisterRoutes(r *gin.RouterGroup) {
 	g := r.Group("/request-logs")
 	{
 		g.GET("", h.ListRequestLogs)
 		g.DELETE("", h.DeleteRequestLogs)
+		g.DELETE("/all", h.DeleteAllRequestLogs)
 		g.GET("/:trace_id", h.GetRequestLog)
 		g.GET("/:trace_id/attempts/:attempt/download", h.DownloadAttemptLog)
 	}
