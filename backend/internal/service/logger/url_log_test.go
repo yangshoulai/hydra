@@ -7,10 +7,10 @@ import (
 )
 
 func TestSafeURLForLogRedactsSensitiveQueryValues(t *testing.T) {
-	raw := "https://upstream.example/v1beta/models/gemini:generateContent?key=gemini-secret&alt=sse&api_key=another-secret"
+	raw := "https://upstream.example/v1/chat/completions?key=first-secret&alt=sse&api_key=another-secret"
 
 	got := SafeURLForLog(raw)
-	if strings.Contains(got, "gemini-secret") || strings.Contains(got, "another-secret") {
+	if strings.Contains(got, "first-secret") || strings.Contains(got, "another-secret") {
 		t.Fatalf("sensitive query leaked: %s", got)
 	}
 	if !strings.Contains(got, "key="+redactedURLValue) || !strings.Contains(got, "api_key="+redactedURLValue) {

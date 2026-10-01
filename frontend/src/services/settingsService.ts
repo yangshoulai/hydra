@@ -7,6 +7,7 @@ export interface SystemSettings {
 
 export interface UpdateSettingsRequest {
   settings: SystemSettings
+ expected_settings?: SystemSettings
 }
 
 export interface Setting {
@@ -37,9 +38,16 @@ class SettingsService {
   }
 
   // 批量更新设置
-  async updateSettings(request: UpdateSettingsRequest): Promise<void> {
-    await apiClient.put('/admin/api/settings', request)
+  async updateSettings(request: UpdateSettingsRequest): Promise<{application?:{state:string;error?:string;listen_address?:string}}> {
+    const response=await apiClient.put('/admin/api/settings',request)
+    return response.data
   }
+  async getApplicationStatus():Promise<{state:string;error?:string;listen_address?:string}> {
+    const response=await apiClient.get('/admin/api/settings')
+    return response.data.application || {state:'applied'}
+  }
+
+  async restorePrevious():Promise<void>{ await apiClient.post('/admin/api/settings/restore') }
 
   // 更新单个设置
   async updateSetting(key: string, value: string): Promise<void> {

@@ -174,7 +174,7 @@ type ModelListRequest struct {
 	PageSize   int    `form:"page_size" binding:"omitempty,min=1,max=1000"`
 	Name       string `form:"name" binding:"omitempty,max=100"`          // 模型名称模糊查询
 	ProviderID string `form:"provider_id" binding:"omitempty,max=50"`    // 厂商ID精确查询
-	SortBy     string `form:"sort_by" binding:"omitempty,oneof=id name"` // 排序字段
+	SortBy     string `form:"sort_by" binding:"omitempty,oneof=id name provider"` // 排序字段
 	SortOrder  string `form:"sort_order" binding:"omitempty,oneof=asc desc"`
 }
 

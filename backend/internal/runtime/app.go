@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -28,6 +29,7 @@ import (
 	modelsyncService "github.com/yangshoulai/hydra/internal/service/modelsync"
 	notificationService "github.com/yangshoulai/hydra/internal/service/notification"
 	proxyService "github.com/yangshoulai/hydra/internal/service/proxy"
+	"github.com/yangshoulai/hydra/internal/service/requestlogfile"
 	schedulerService "github.com/yangshoulai/hydra/internal/service/scheduler"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
@@ -68,6 +70,7 @@ type App struct {
 	Components *app.Components
 	Server     *http.Server
 
+	startErr  error
 	startOnce sync.Once
 	stopOnce  sync.Once
 }
@@ -88,6 +91,7 @@ func NewApp(id int64, dataDir string, bootstrapLogger *slog.Logger, restartListe
 	}
 
 	if err := migration.RunMigrations(db); err != nil {
+		_ = closeDatabase(db)
 		return nil, fmt.Errorf("执行数据库迁移失败: %w", err)
 	}
 
@@ -122,6 +126,11 @@ func NewApp(id int64, dataDir string, bootstrapLogger *slog.Logger, restartListe
 	settingService.RegisterListener(restartListener)
 
 	ctx := context.Background()
+	if err := repos.RequestLogRepo.MarkInterrupted(ctx); err != nil {
+		_ = closeDatabase(db)
+		return nil, fmt.Errorf("恢复中断请求日志失败: %w", err)
+	}
+	attemptLogStore := requestlogfile.Store{Dir: filepath.Join(dataDir, logsSubDir, "requests")}
 	runtimeMetrics := metricsService.NewRuntimeMetrics()
 	notificationSvc := notificationService.NewService(runtimeLogger, settingService)
 
@@ -154,6 +163,19 @@ func NewApp(id int64, dataDir string, bootstrapLogger *slog.Logger, restartListe
 		deleted, err := repos.RequestLogRepo.DeleteOlderThan(ctx, before)
 		if err != nil {
 			return err
+		}
+		pending, err := repos.RequestLogRepo.PendingTraceIDs(ctx)
+		if err != nil {
+			return err
+		}
+		protected := make(map[string]bool, len(pending))
+		for _, id := range pending {
+			protected[id] = true
+		}
+		if removed, fileErr := attemptLogStore.RemoveOlderThanKeeping(before, protected); fileErr != nil {
+			return fileErr
+		} else if removed > 0 {
+			runtimeLogger.Info("已清理过期调用日志文件", slog.Int("deleted", removed))
 		}
 		if deleted > 0 {
 			runtimeLogger.Info("已清理过期请求日志",
@@ -196,6 +218,7 @@ func NewApp(id int64, dataDir string, bootstrapLogger *slog.Logger, restartListe
 		runtimeMetrics,
 		requestLogRecorder,
 	)
+	proxySvc.SetAttemptLogStore(attemptLogStore)
 
 	syncService := modelsyncService.NewSyncService(runtimeLogger, repos.ChannelRepo, repos.ModelConfigRepo, repos.ChannelKeyRepo, settingService, proxySvc.GetHTTPClient())
 	jwtService, err := adminService.NewJWTService(settingService.GetJWTSecret(ctx))
@@ -216,6 +239,7 @@ func NewApp(id int64, dataDir string, bootstrapLogger *slog.Logger, restartListe
 		circuitManager,
 		runtimeMetrics,
 	)
+	dashboardService.SetSettings(settingService)
 	modelService := adminService.NewModelService(repos.ModelRepo, repos.ModelConfigRepo, runtimeLogger)
 	providerService := adminService.NewProviderService(repos.ProviderRepo, runtimeLogger)
 
@@ -267,19 +291,25 @@ func NewApp(id int64, dataDir string, bootstrapLogger *slog.Logger, restartListe
 }
 
 // Start 启动应用实例
-func (a *App) Start() error {
-	a.startOnce.Do(func() {
-		go a.Components.Services.CronScheduler.Start()
+func (a *App) Start() error { return a.startWithListener(nil) }
 
+func (a *App) startWithListener(listener net.Listener) error {
+	a.startOnce.Do(func() {
+		if listener == nil {
+			listener, a.startErr = net.Listen("tcp", a.Server.Addr)
+		}
+		if a.startErr != nil {
+			return
+		}
+		go a.Components.Services.CronScheduler.Start()
 		go func() {
 			a.Logger.Info("App 启动 HTTP 服务", slog.Int64("app_id", a.ID), slog.String("addr", a.Server.Addr))
-			if err := a.Server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				a.Logger.Error("HTTP 服务异常退出", slog.Int64("app_id", a.ID), slog.String("error", err.Error()))
+			if err := a.Server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				a.Logger.Error("HTTP 服务异常退出", slog.String("error", err.Error()))
 			}
 		}()
 	})
-
-	return nil
+	return a.startErr
 }
 
 // Stop 优雅停止应用实例

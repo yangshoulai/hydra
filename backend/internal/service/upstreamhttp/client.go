@@ -78,6 +78,8 @@ func newStdHTTPClient(config HTTPClientConfig, logger *slog.Logger, proxyURL str
 	return &http.Client{
 		Transport: buildTransport(config, logger),
 		Timeout:   config.RequestTimeout,
+		// 渠道鉴权头不能随上游重定向发往其他地址。
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
 	}
 }
 
@@ -315,4 +317,25 @@ func ApplyUserAgent(req *http.Request, userAgent string) {
 func ApplyJSONHeaders(req *http.Request, userAgent string) {
 	req.Header.Set("Accept", "application/json")
 	ApplyUserAgent(req, userAgent)
+}
+
+// UpdateProxyConfig 一次替换完整配置，避免单批配置重复创建连接池。
+func (hc *HTTPClient) UpdateProxyConfig(timeout, headerTimeout time.Duration, proxyURL string) {
+	hc.configMu.Lock()
+	proxyURL = strings.TrimSpace(proxyURL)
+	if hc.config.RequestTimeout == timeout && hc.config.ResponseHeaderTimeout == headerTimeout && hc.config.UpstreamProxyURL == proxyURL {
+		hc.configMu.Unlock()
+		return
+	}
+	oldDirect, oldProxy := hc.directClient, hc.proxyClient
+	hc.config.RequestTimeout, hc.config.ResponseHeaderTimeout, hc.config.UpstreamProxyURL = timeout, headerTimeout, proxyURL
+	hc.directClient = newStdHTTPClient(*hc.config, hc.logger, "")
+	hc.proxyClient = newStdHTTPClient(*hc.config, hc.logger, proxyURL)
+	hc.configMu.Unlock()
+	if oldDirect != nil {
+		oldDirect.CloseIdleConnections()
+	}
+	if oldProxy != nil && oldProxy != oldDirect {
+		oldProxy.CloseIdleConnections()
+	}
 }

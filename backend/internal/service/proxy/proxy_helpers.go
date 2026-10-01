@@ -156,13 +156,6 @@ func normalizeProxyTraceID(traceID string) string {
 	return value
 }
 
-func normalizeStreamSniffPacketCount(count int) int {
-	if count <= 0 {
-		return 1
-	}
-	return count
-}
-
 func normalizeStreamKeepaliveInterval(interval time.Duration) time.Duration {
 	if interval <= 0 {
 		return 0
@@ -263,8 +256,11 @@ func sanitizeHeaders(h http.Header) map[string][]string {
 	}
 	out := make(map[string][]string, len(h))
 	for k, v := range h {
-		switch strings.ToLower(k) {
-		case "authorization", "x-api-key", "x-goog-api-key", "cookie", "set-cookie":
+		lower := strings.ToLower(k)
+		switch {
+		case lower == "authorization", lower == "proxy-authorization", lower == "cookie", lower == "set-cookie",
+			lower == "api-key", lower == "x-api-key", lower == "x-goog-api-key", lower == "x-auth-token",
+			strings.HasSuffix(lower, "-api-key"), strings.HasSuffix(lower, "-secret"), strings.HasSuffix(lower, "-password"):
 			out[k] = []string{mask}
 		default:
 			out[k] = append([]string(nil), v...)

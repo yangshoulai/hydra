@@ -99,16 +99,8 @@ func (ph *ProbeHandler) ProbeChannelKey(ctx context.Context, channelKey *models.
 		return false, false, err
 	}
 
-	// 判断响应状态码。真实模型探测还会用端点校验响应结构，避免假 200 被当作健康。
+	// 健康探测只按 HTTP 状态码判定。
 	if resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices {
-		if plan.ep != nil {
-			if valid, validateMsg := plan.ep.ValidateResponse(resp.StatusCode, body); !valid {
-				logAttrs := ph.baseProbeLogAttrs(channelKey, channel, plan, resp.StatusCode)
-				logAttrs = append(logAttrs, loggerutil.ResponseBodyLogAttrs(body)...)
-				ph.logger.Warn("嗅探失败 (invalid protocol response)", append(logAttrs, slog.String("validation", validateMsg))...)
-				return false, false, fmt.Errorf("invalid protocol response: %s", validateMsg)
-			}
-		}
 		ph.logger.Info("嗅探成功",
 			slog.String("component", "circuit"),
 			slog.String("event", "circuit.probe.succeeded"),
@@ -228,7 +220,6 @@ func orderedProbeEndpointTypes(endpointTypes []string) []string {
 		endpoint.TypeOpenAIChatCompletions:   0,
 		endpoint.TypeOpenAIResponses:         1,
 		endpoint.TypeAnthropicMessages:       2,
-		endpoint.TypeGemini:                  3,
 		endpoint.TypeOpenAIImagesGenerations: 4,
 		endpoint.TypeOpenAIImagesEdits:       5,
 	}

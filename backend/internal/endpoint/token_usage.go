@@ -2,6 +2,7 @@ package endpoint
 
 import (
 	"encoding/json"
+	"math"
 	"strings"
 )
 
@@ -58,8 +59,12 @@ func parseTokenUsageFromStream(responseBody string, inputKey, outputKey string) 
 			continue
 		}
 
-		lastPromptTokens = promptTokens
-		lastCompletionTokens = completionTokens
+		if _, present := usage[inputKey]; present {
+			lastPromptTokens = promptTokens
+		}
+		if _, present := usage[outputKey]; present {
+			lastCompletionTokens = completionTokens
+		}
 	}
 
 	return lastPromptTokens, lastCompletionTokens
@@ -109,19 +114,22 @@ func extractTokensFromUsage(usage map[string]any, inputKey, outputKey string) (i
 func parseNumericToInt64(value any) (int64, bool) {
 	switch v := value.(type) {
 	case int:
-		return int64(v), true
+		return int64(v), v >= 0
 	case int32:
-		return int64(v), true
+		return int64(v), v >= 0
 	case int64:
-		return v, true
+		return v, v >= 0
 	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v >= math.MaxInt64 || math.Trunc(v) != v {
+			return 0, false
+		}
 		return int64(v), true
 	case json.Number:
 		n, err := v.Int64()
 		if err != nil {
 			return 0, false
 		}
-		return n, true
+		return n, n >= 0
 	default:
 		return 0, false
 	}

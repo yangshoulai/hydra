@@ -61,7 +61,7 @@ export interface ModelListParams {
   page_size?: number
   name?: string
   provider_id?: string | null
-  sort_by?: 'id' | 'name'
+  sort_by?: 'id' | 'name' | 'provider'
   sort_order?: 'asc' | 'desc'
 }
 

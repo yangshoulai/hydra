@@ -694,10 +694,6 @@ func buildModelTestResponseContent(endpointType string, stream bool, body []byte
 		if text := extractAnthropicMessagesText(payload); text != "" {
 			return &TestResponseContent{Type: "text", Text: truncatePreviewText(text, maxModelTestPreviewTextRunes), Raw: raw}
 		}
-	case endpoint.TypeGemini:
-		if text := extractGeminiResponseText(payload); text != "" {
-			return &TestResponseContent{Type: "text", Text: truncatePreviewText(text, maxModelTestPreviewTextRunes), Raw: raw}
-		}
 	}
 
 	return &TestResponseContent{Type: "json", Raw: raw}
@@ -779,22 +775,6 @@ func extractAnthropicMessagesText(payload map[string]any) string {
 	return extractTextValue(payload["content"])
 }
 
-func extractGeminiResponseText(payload map[string]any) string {
-	var parts []string
-	for _, item := range asAnySlice(payload["candidates"]) {
-		candidate := asStringAnyMap(item)
-		if candidate == nil {
-			continue
-		}
-		content := asStringAnyMap(candidate["content"])
-		if content == nil {
-			continue
-		}
-		parts = appendNonEmpty(parts, extractTextValue(content["parts"]))
-	}
-	return joinPreviewParts(parts)
-}
-
 func extractStreamResponseText(endpointType string, body []byte) string {
 	lines := strings.Split(string(body), "\n")
 	var incrementalParts []string
@@ -823,9 +803,6 @@ func extractStreamResponseText(endpointType string, body []byte) string {
 		case endpoint.TypeAnthropicMessages:
 			incrementalParts = appendStreamPart(incrementalParts, extractAnthropicStreamText(payload))
 			fallbackParts = appendNonEmpty(fallbackParts, extractAnthropicMessagesText(payload))
-		case endpoint.TypeGemini:
-			incrementalParts = appendStreamPart(incrementalParts, extractGeminiStreamText(payload))
-			fallbackParts = appendNonEmpty(fallbackParts, extractGeminiResponseText(payload))
 		default:
 			incrementalParts = appendStreamPart(incrementalParts, extractTextValuePreserveSpace(payload))
 			fallbackParts = appendNonEmpty(fallbackParts, extractTextValue(payload))
@@ -865,22 +842,6 @@ func extractAnthropicStreamText(payload map[string]any) string {
 	}
 	if block := asStringAnyMap(payload["content_block"]); block != nil {
 		parts = appendStreamPart(parts, extractTextValuePreserveSpace(block["text"]))
-	}
-	return concatStreamParts(parts)
-}
-
-func extractGeminiStreamText(payload map[string]any) string {
-	var parts []string
-	for _, item := range asAnySlice(payload["candidates"]) {
-		candidate := asStringAnyMap(item)
-		if candidate == nil {
-			continue
-		}
-		content := asStringAnyMap(candidate["content"])
-		if content == nil {
-			continue
-		}
-		parts = appendStreamPart(parts, extractTextValuePreserveSpace(content["parts"]))
 	}
 	return concatStreamParts(parts)
 }
@@ -1093,20 +1054,6 @@ func applyPromptToTestRequest(req *http.Request, endpointType string, prompt str
 				"role": "user",
 				"content": []map[string]string{
 					{"type": "input_text", "text": prompt},
-				},
-			},
-		}
-		return writeJSONRequestPayload(req, payload)
-	case endpoint.TypeGemini:
-		payload, err := readJSONRequestPayload(req)
-		if err != nil {
-			return err
-		}
-		payload["contents"] = []map[string]any{
-			{
-				"role": "user",
-				"parts": []map[string]string{
-					{"text": prompt},
 				},
 			},
 		}
@@ -1349,8 +1296,7 @@ func supportsStreamTest(endpointType string) bool {
 	switch endpointType {
 	case endpoint.TypeOpenAIChatCompletions,
 		endpoint.TypeOpenAIResponses,
-		endpoint.TypeAnthropicMessages,
-		endpoint.TypeGemini:
+		endpoint.TypeAnthropicMessages:
 		return true
 	default:
 		return false
@@ -1363,22 +1309,6 @@ func applyStreamMode(req *http.Request, endpointType string) error {
 		endpoint.TypeOpenAIResponses,
 		endpoint.TypeAnthropicMessages:
 		return setJSONRequestStream(req, true)
-	case endpoint.TypeGemini:
-		path := req.URL.Path
-		idx := strings.Index(path, "/models/")
-		if idx >= 0 {
-			modelPart := path[idx+len("/models/"):]
-			parts := strings.SplitN(modelPart, ":", 2)
-			modelName := parts[0]
-			if modelName != "" {
-				req.URL.Path = "/v1beta/models/" + modelName + ":streamGenerateContent"
-			}
-		}
-		q := req.URL.Query()
-		q.Set("alt", "sse")
-		req.URL.RawQuery = q.Encode()
-		req.Header.Set("Accept", "text/event-stream")
-		return nil
 	default:
 		return fmt.Errorf("endpoint %s 不支持流式测试", endpointType)
 	}

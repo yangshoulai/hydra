@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,6 +19,9 @@ import (
 type SettingService struct {
 	logger            *slog.Logger
 	systemSettingRepo *repository.SystemSettingRepository
+	mutationMu        sync.Mutex
+	cacheMu           sync.RWMutex
+	fullSnapshot      map[string]string
 	cache             sync.Map // 设置缓存
 	cacheTTL          time.Duration
 	notifier          *ConfigNotifier // 配置变更通知器
@@ -37,13 +41,6 @@ type SettingConflictError struct {
 
 func (e *SettingConflictError) Error() string {
 	return e.message
-}
-
-type SnifferConfig struct {
-	NonStreamEnabled  bool
-	StreamEnabled     bool
-	StreamPacketCount int
-	Keywords          []string
 }
 
 type ProxyRateLimitConfig struct {
@@ -152,6 +149,15 @@ func (s *SettingService) GetDuration(ctx context.Context, key string, defaultVal
 
 // get 从缓存或数据库获取设置值
 func (s *SettingService) get(ctx context.Context, key string) (string, error) {
+	if snapshot, ok := ctx.Value(settingSnapshotKey{}).(map[string]string); ok {
+		value, exists := snapshot[key]
+		if !exists {
+			return "", fmt.Errorf("setting not found: %s", key)
+		}
+		return value, nil
+	}
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
 	// 尝试从缓存获取
 	if cached, ok := s.cache.Load(key); ok {
 		cs := cached.(cachedSetting)
@@ -185,78 +191,100 @@ func (s *SettingService) get(ctx context.Context, key string) (string, error) {
 	return setting.Value, nil
 }
 
-// Set 设置配置值
-func (s *SettingService) Set(ctx context.Context, key string, value string) error {
-	if err := s.validateValue(key, value); err != nil {
-		return err
+type settingSnapshotKey struct{}
+
+// Snapshot 将一组读取固定在同一配置版本，避免跨字段读取混合值。
+func (s *SettingService) Snapshot(ctx context.Context) context.Context {
+	if _, ok := ctx.Value(settingSnapshotKey{}).(map[string]string); ok {
+		return ctx
 	}
-
-	existing, err := s.systemSettingRepo.GetByKey(ctx, key)
-	if err != nil {
-		s.logger.Error("获取配置失败",
-			slog.String("key", key),
-			slog.String("error", err.Error()),
-		)
-		return err
-	}
-	if existing != nil && existing.Value == value {
-		s.cache.Store(key, cachedSetting{
-			value:     value,
-			expiresAt: s.cacheExpiresAt(),
-		})
-		return nil
-	}
-
-	// 计算配置通知分类（仅用于运行时监听分发，不落库存储）
-	category := s.getDefaultCategory(key)
-
-	err = s.systemSettingRepo.Set(ctx, key, value)
-	if err != nil {
-		s.logger.Error("设置配置失败",
-			slog.String("key", key),
-			slog.String("value", safeSettingValueForLog(key, value)),
-			slog.String("error", err.Error()),
-		)
-		return err
-	}
-
-	// 更新缓存
-	s.cache.Store(key, cachedSetting{
-		value:     value,
-		expiresAt: s.cacheExpiresAt(),
-	})
-
-	s.logger.Info("设置已更新",
-		slog.String("key", key),
-		slog.String("value", safeSettingValueForLog(key, value)),
-		slog.String("category", category),
-	)
-
-	s.notifier.Notify(ctx, category)
-
-	// 联动：调试模式驱动 log_add_source；关闭调试时一并关源码定位以减少开销
-	if key == models.SettingLogDebugEnabled {
-		if err := s.cascadeDebugModeToAddSource(ctx, value); err != nil {
-			s.logger.Warn("联动更新 log_add_source 失败",
-				slog.String("error", err.Error()),
-			)
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+	if s.fullSnapshot == nil {
+		rows, err := s.systemSettingRepo.GetAll(ctx)
+		if err != nil {
+			return ctx
 		}
+		values := make(map[string]string, len(rows))
+		for _, row := range rows {
+			values[row.Key] = row.Value
+		}
+		s.fullSnapshot = values
 	}
-
-	return nil
+	return context.WithValue(ctx, settingSnapshotKey{}, s.fullSnapshot)
 }
 
-// cascadeDebugModeToAddSource 在 log_debug_enabled 变化时同步 log_add_source
-func (s *SettingService) cascadeDebugModeToAddSource(ctx context.Context, debugValue string) error {
-	target := "false"
-	if debugValue == "true" {
-		target = "true"
+func (s *SettingService) Set(ctx context.Context, key, value string) error {
+	return s.SetMany(ctx, map[string]string{key: value})
+}
+
+// SetMany 校验整批配置、事务提交并一次发布；监听器读取同一快照。
+func (s *SettingService) SetMany(ctx context.Context, patch map[string]string) error {
+	return s.SetManyWithExpected(ctx, patch, nil)
+}
+func (s *SettingService) SetManyWithExpected(ctx context.Context, patch, expected map[string]string) error {
+	s.mutationMu.Lock()
+	defer s.mutationMu.Unlock()
+	values := make(map[string]string, len(patch)+1)
+	for k, v := range patch {
+		values[k] = v
 	}
-	current := s.GetString(ctx, models.SettingLogAddSource, "false")
-	if current == target {
+	if v, ok := values[models.SettingLogDebugEnabled]; ok {
+		enabled, _ := strconv.ParseBool(v)
+		values[models.SettingLogAddSource] = strconv.FormatBool(enabled)
+	}
+	if err := s.ValidateSettingsPatch(ctx, values); err != nil {
+		return err
+	}
+	s.cacheMu.Lock()
+	rows, err := s.systemSettingRepo.GetAll(ctx)
+	if err != nil {
+		s.cacheMu.Unlock()
+		return err
+	}
+	snapshot := make(map[string]string, len(rows)+len(values))
+	for _, row := range rows {
+		snapshot[row.Key] = row.Value
+	}
+	for key, value := range expected {
+		if _, editing := values[key]; editing && snapshot[key] != value {
+			s.cacheMu.Unlock()
+			return &SettingConflictError{message: "配置已被其他页面修改，请刷新后重新编辑：" + key}
+		}
+	}
+	changed := make(map[string]string)
+	categories := make(map[string]bool)
+	for k, v := range values {
+		if snapshot[k] != v {
+			changed[k] = v
+			categories[s.getDefaultCategory(k)] = true
+		}
+		snapshot[k] = v
+	}
+	if len(changed) == 0 {
+		s.cacheMu.Unlock()
 		return nil
 	}
-	return s.Set(ctx, models.SettingLogAddSource, target)
+	if err := s.systemSettingRepo.SetMany(ctx, changed); err != nil {
+		s.cacheMu.Unlock()
+		return err
+	}
+	s.fullSnapshot = snapshot
+	for k, v := range snapshot {
+		s.cache.Store(k, cachedSetting{value: v, expiresAt: s.cacheExpiresAt()})
+	}
+	s.cacheMu.Unlock()
+	names := make([]string, 0, len(categories))
+	for category := range categories {
+		names = append(names, category)
+	}
+	sort.Strings(names)
+	notifyCtx := context.WithValue(context.WithoutCancel(ctx), settingSnapshotKey{}, snapshot)
+	for _, category := range names {
+		s.notifier.Notify(notifyCtx, category)
+	}
+	s.logger.Info("配置已整体提交", slog.Int("changed_count", len(changed)))
+	return nil
 }
 
 // getDefaultCategory 根据配置键推导通知分类
@@ -282,7 +310,7 @@ func (s *SettingService) getDefaultCategory(key string) string {
 		key == models.SettingLogFileMaxAge ||
 		key == models.SettingLogFileCompress:
 		return "logging"
-	case key == models.SettingProxyRequestTimeout ||
+	case key == models.SettingProxySessionAffinityEnabled || key == models.SettingProxySessionAffinityTTL || key == models.SettingProxyRequestTimeout ||
 		key == models.SettingProxyTotalTimeout ||
 		key == models.SettingProxyUpstreamHeaderTimeout ||
 		key == models.SettingProxyStreamIdleTimeout ||
@@ -311,13 +339,6 @@ func (s *SettingService) getDefaultCategory(key string) string {
 		key == models.SettingNotificationTelegramBotToken ||
 		key == models.SettingNotificationTelegramChatID:
 		return "notification"
-	case key == models.SettingSnifferPlainTextErrorRules:
-		return "sniffer"
-	case key == models.SettingSnifferEnabled ||
-		key == models.SettingSnifferNonStreamEnabled ||
-		key == models.SettingSnifferStreamEnabled ||
-		key == models.SettingSnifferStreamPacketCount:
-		return "sniffer"
 	default:
 		return "unknown"
 	}
@@ -325,6 +346,7 @@ func (s *SettingService) getDefaultCategory(key string) string {
 
 // GetCircuitBreakerConfig 获取熔断器配置
 func (s *SettingService) GetCircuitBreakerConfig(ctx context.Context) (failureThreshold int, coolingDuration time.Duration) {
+	ctx = s.Snapshot(ctx)
 	failureThreshold = s.GetInt(ctx, models.SettingCircuitBreakerFailureThreshold, 3)
 	coolingDuration = s.GetDuration(ctx, models.SettingCircuitBreakerCoolingDuration, 5*time.Minute)
 	return
@@ -332,6 +354,7 @@ func (s *SettingService) GetCircuitBreakerConfig(ctx context.Context) (failureTh
 
 // GetProxyConfig 获取代理配置（超时/网络代理/重试/历史负载策略）
 func (s *SettingService) GetProxyConfig(ctx context.Context) (requestTimeout time.Duration, totalTimeout time.Duration, upstreamHeaderTimeout time.Duration, streamIdleTimeout time.Duration, keepaliveInterval time.Duration, networkProxyURL string, maxRetry int, loadBalanceStrategy string) {
+	ctx = s.Snapshot(ctx)
 	requestTimeoutSeconds := s.GetInt(ctx, models.SettingProxyRequestTimeout, 0)
 	if requestTimeoutSeconds < 0 {
 		requestTimeoutSeconds = 0
@@ -391,6 +414,7 @@ func (s *SettingService) GetProxyConfig(ctx context.Context) (requestTimeout tim
 // GetNonStreamKeepaliveConfig 获取非流式响应保活配置。
 // 非流式保活通过写出 JSON whitespace 维持下游连接，默认关闭。
 func (s *SettingService) GetNonStreamKeepaliveConfig(ctx context.Context) NonStreamKeepaliveConfig {
+	ctx = s.Snapshot(ctx)
 	firstDelaySeconds := s.GetInt(ctx, models.SettingProxyNonStreamKeepaliveDelay, models.DefaultProxyNonStreamKeepaliveDelaySeconds)
 	if firstDelaySeconds < 0 {
 		firstDelaySeconds = 0
@@ -435,6 +459,7 @@ func (s *SettingService) GetProxyMaxResponseBytes(ctx context.Context) int64 {
 }
 
 func (s *SettingService) GetProxyRateLimitConfig(ctx context.Context) ProxyRateLimitConfig {
+	ctx = s.Snapshot(ctx)
 	cfg := ProxyRateLimitConfig{
 		Enabled:     s.GetBool(ctx, models.SettingProxyRateLimitEnabled, true),
 		GlobalRPS:   s.GetInt(ctx, models.SettingProxyRateLimitGlobalRPS, models.DefaultProxyRateLimitGlobalRPS),
@@ -467,6 +492,49 @@ func (s *SettingService) validateValue(key string, value string) error {
 	trimmed := strings.TrimSpace(value)
 
 	switch key {
+	case models.SettingProxySessionAffinityEnabled:
+		if _, err := strconv.ParseBool(trimmed); err != nil {
+			return &SettingValidationError{message: "会话粘滞开关必须是 true 或 false"}
+		}
+	case models.SettingProxySessionAffinityTTL:
+		n, err := strconv.Atoi(trimmed)
+		if err != nil || n < 60 || n > 86400 {
+			return &SettingValidationError{message: "会话有效期必须在 60-86400 秒之间"}
+		}
+	case models.SettingServerPort:
+		n, err := strconv.Atoi(trimmed)
+		if err != nil || n < 1 || n > 65535 {
+			return &SettingValidationError{message: "监听端口必须在 1-65535 之间"}
+		}
+	case models.SettingServerReadTimeout, models.SettingServerWriteTimeout:
+		n, err := strconv.Atoi(trimmed)
+		if err != nil || n < 0 || n > 3600 {
+			return &SettingValidationError{message: "服务超时必须在 0-3600 秒之间"}
+		}
+	case models.SettingServerMaxHeaderBytes:
+		n, err := strconv.Atoi(trimmed)
+		if err != nil || n < 1024 || n > 1<<24 {
+			return &SettingValidationError{message: "请求头上限必须在 1024-16777216 字节之间"}
+		}
+	case models.SettingLogRetentionDays, models.SettingLogFileMaxAge:
+		n, err := strconv.Atoi(trimmed)
+		if err != nil || n < 1 || n > 3650 {
+			return &SettingValidationError{message: "日志保留天数必须在 1-3650 之间"}
+		}
+	case models.SettingLogFileMaxSize:
+		n, err := strconv.Atoi(trimmed)
+		if err != nil || n < 1 || n > 10240 {
+			return &SettingValidationError{message: "日志文件大小必须在 1-10240 MiB 之间"}
+		}
+	case models.SettingLogFileMaxBackups:
+		n, err := strconv.Atoi(trimmed)
+		if err != nil || n < 0 || n > 1000 {
+			return &SettingValidationError{message: "日志备份数必须在 0-1000 之间"}
+		}
+	case models.SettingLogDebugEnabled, models.SettingLogAddSource, models.SettingLogFileEnabled, models.SettingLogFileCompress:
+		if _, err := strconv.ParseBool(trimmed); err != nil {
+			return &SettingValidationError{message: "开关必须为 true 或 false"}
+		}
 	case models.SettingSecurityJWTSecret:
 		if len(trimmed) < 32 {
 			return &SettingValidationError{message: "JWT 签名密钥至少需要 32 个字符"}
@@ -523,12 +591,6 @@ func (s *SettingService) validateValue(key string, value string) error {
 		}
 		if seconds < 0 || seconds > 120 {
 			return &SettingValidationError{message: "非流式保活间隔必须在 0-120 秒之间"}
-		}
-	case models.SettingSnifferEnabled,
-		models.SettingSnifferNonStreamEnabled,
-		models.SettingSnifferStreamEnabled:
-		if _, err := strconv.ParseBool(trimmed); err != nil {
-			return &SettingValidationError{message: "嗅探开关必须是 true 或 false"}
 		}
 	case models.SettingProxyLoadBalanceStrategy:
 		switch trimmed {
@@ -731,7 +793,8 @@ func isProtectedModelTestHeader(name string) bool {
 func safeSettingValueForLog(key, value string) string {
 	switch key {
 	case models.SettingSecurityJWTSecret,
-		models.SettingNotificationTelegramBotToken:
+		models.SettingNotificationTelegramBotToken,
+		models.SettingModelTestClientHeaderProfiles:
 		if strings.TrimSpace(value) == "" {
 			return ""
 		}
@@ -759,51 +822,6 @@ func (s *SettingService) ValidateSettingsPatch(ctx context.Context, patch map[st
 		if err := s.validateValue(key, value); err != nil {
 			return err
 		}
-	}
-
-	cfg := s.GetSnifferConfig(ctx)
-	keepaliveSeconds := s.GetInt(ctx, models.SettingProxyKeepaliveInterval, 0)
-	if keepaliveSeconds < 0 {
-		keepaliveSeconds = 0
-	}
-
-	parseBoolValue := func(key string, current bool) (bool, error) {
-		value, ok := patch[key]
-		if !ok {
-			return current, nil
-		}
-		parsed, err := strconv.ParseBool(strings.TrimSpace(value))
-		if err != nil {
-			return false, &SettingValidationError{message: "嗅探开关必须是 true 或 false"}
-		}
-		return parsed, nil
-	}
-
-	var err error
-	cfg.NonStreamEnabled, err = parseBoolValue(models.SettingSnifferNonStreamEnabled, cfg.NonStreamEnabled)
-	if err != nil {
-		return err
-	}
-	cfg.StreamEnabled, err = parseBoolValue(models.SettingSnifferStreamEnabled, cfg.StreamEnabled)
-	if err != nil {
-		return err
-	}
-
-	if value, ok := patch[models.SettingSnifferEnabled]; ok {
-		legacyEnabled, parseErr := strconv.ParseBool(strings.TrimSpace(value))
-		if parseErr != nil {
-			return &SettingValidationError{message: "嗅探开关必须是 true 或 false"}
-		}
-		cfg.NonStreamEnabled = legacyEnabled
-		cfg.StreamEnabled = legacyEnabled
-	}
-
-	if value, ok := patch[models.SettingProxyKeepaliveInterval]; ok {
-		seconds, parseErr := strconv.Atoi(strings.TrimSpace(value))
-		if parseErr != nil {
-			return &SettingValidationError{message: "保活间隔必须是 0-120 的整数秒数"}
-		}
-		keepaliveSeconds = seconds
 	}
 
 	nonStreamKeepalive := s.GetNonStreamKeepaliveConfig(ctx)
@@ -890,22 +908,6 @@ func (s *SettingService) GetModelTestClientHeaderProfile(ctx context.Context, id
 	return nil, false
 }
 
-// GetSnifferConfig 获取响应嗅探配置（按流式/非流式拆分）。
-func (s *SettingService) GetSnifferConfig(ctx context.Context) SnifferConfig {
-	legacyEnabled := s.GetBool(ctx, models.SettingSnifferEnabled, true)
-	streamPacketCount := s.GetInt(ctx, models.SettingSnifferStreamPacketCount, 1)
-	if streamPacketCount <= 0 {
-		streamPacketCount = 1
-	}
-
-	return SnifferConfig{
-		NonStreamEnabled:  s.GetBool(ctx, models.SettingSnifferNonStreamEnabled, legacyEnabled),
-		StreamEnabled:     s.GetBool(ctx, models.SettingSnifferStreamEnabled, legacyEnabled),
-		StreamPacketCount: streamPacketCount,
-		Keywords:          s.GetPlainTextErrorRules(ctx),
-	}
-}
-
 // GetModelTestPrompt 获取模型测试默认提示词
 func (s *SettingService) GetModelTestPrompt(ctx context.Context) string {
 	value := strings.TrimSpace(s.GetString(ctx, models.SettingModelTestPrompt, ""))
@@ -926,6 +928,7 @@ func (s *SettingService) GetModelTestUserAgent(ctx context.Context) string {
 
 // GetServerConfig 获取服务启动配置
 func (s *SettingService) GetServerConfig(ctx context.Context) (port int, readTimeout time.Duration, writeTimeout time.Duration, maxHeaderBytes int) {
+	ctx = s.Snapshot(ctx)
 	port = s.GetInt(ctx, models.SettingServerPort, 8080)
 	readTimeout = s.GetDuration(ctx, models.SettingServerReadTimeout, 120*time.Second)
 	writeTimeout = s.GetDuration(ctx, models.SettingServerWriteTimeout, 0)
@@ -933,22 +936,30 @@ func (s *SettingService) GetServerConfig(ctx context.Context) (port int, readTim
 	return
 }
 
-// GetPlainTextErrorRules 获取明文错误规则
-func (s *SettingService) GetPlainTextErrorRules(ctx context.Context) []string {
-	value, err := s.get(ctx, models.SettingSnifferPlainTextErrorRules)
-	if err != nil || value == "" {
-		return []string{}
+// ApplicationStatus 供管理页查看保存后是否完成运行时应用。
+func (s *SettingService) ApplicationStatus() map[string]string {
+	for _, listener := range s.notifier.listeners {
+		if provider, ok := listener.(interface{ ApplicationStatus() map[string]string }); ok {
+			return provider.ApplicationStatus()
+		}
 	}
+	return map[string]string{"state": "applied"}
+}
 
-	// 解析 JSON
-	var keywords []string
-	if err := json.Unmarshal([]byte(value), &keywords); err != nil {
-		s.logger.Warn("解析明文错误规则失败",
-			slog.String("value", value),
-			slog.String("error", err.Error()),
-		)
-		return []string{}
+func (s *SettingService) RestoreLastRevision(ctx context.Context) error {
+	row, err := s.systemSettingRepo.LastRevision(ctx)
+	if err != nil {
+		return err
 	}
-
-	return keywords
+	if row == nil {
+		return &SettingConflictError{message: "尚无可恢复的配置批次"}
+	}
+	var before, after map[string]string
+	if err := json.Unmarshal([]byte(row.BeforeJSON), &before); err != nil {
+		return err
+	}
+	if err := json.Unmarshal([]byte(row.AfterJSON), &after); err != nil {
+		return err
+	}
+	return s.SetManyWithExpected(ctx, before, after)
 }

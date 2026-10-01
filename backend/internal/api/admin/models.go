@@ -199,7 +199,7 @@ func (h *ModelHandler) DeleteModel(c *gin.Context) {
 // @Param page_size query int false "每页数量" default(20)
 // @Param name query string false "模型名称（模糊查询）"
 // @Param provider_id query string false "厂商ID（精确查询）"
-// @Param sort_by query string false "排序字段" Enums(id,name)
+// @Param sort_by query string false "排序字段" Enums(id,name,provider)
 // @Param sort_order query string false "排序方向" Enums(asc,desc)
 // @Success 200 {object} admin.ModelListResponse
 // @Failure 400 {object} map[string]any

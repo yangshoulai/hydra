@@ -2,10 +2,12 @@ package repository
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 
 	"github.com/yangshoulai/hydra/internal/models"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // SystemSettingRepository 系统设置仓储
@@ -73,4 +75,46 @@ func (r *SystemSettingRepository) Delete(ctx context.Context, key string) error 
 	return r.db.WithContext(ctx).
 		Where("key = ?", key).
 		Delete(&models.SystemSetting{}).Error
+}
+
+// SetMany 在一个事务内提交整批配置，失败时不会留下部分更新。
+func (r *SystemSettingRepository) SetMany(ctx context.Context, values map[string]string) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		before := map[string]string{}
+		for key := range values {
+			var existing models.SystemSetting
+			err := tx.Where("key = ?", key).First(&existing).Error
+			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+			before[key] = existing.Value
+		}
+		oldJSON, err := json.Marshal(before)
+		if err != nil {
+			return err
+		}
+		newJSON, err := json.Marshal(values)
+		if err != nil {
+			return err
+		}
+		if err := tx.Create(&models.SettingRevision{BeforeJSON: string(oldJSON), AfterJSON: string(newJSON)}).Error; err != nil {
+			return err
+		}
+		for key, value := range values {
+			row := models.SystemSetting{Key: key, Value: value}
+			if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "key"}}, DoUpdates: clause.AssignmentColumns([]string{"value"})}).Create(&row).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (r *SystemSettingRepository) LastRevision(ctx context.Context) (*models.SettingRevision, error) {
+	var row models.SettingRevision
+	err := r.db.WithContext(ctx).Order("id DESC").First(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	return &row, err
 }

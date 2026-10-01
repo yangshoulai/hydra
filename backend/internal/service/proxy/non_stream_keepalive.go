@@ -161,7 +161,7 @@ func (kc *nonStreamKeepaliveController) writeKeepaliveWhitespace() error {
 }
 
 // handleNonStreamAttemptWithKeepalive 为非流式请求提供 JSON whitespace 保活。
-// 保活写出前仍保持原有语义：可以按嗅探/校验结果重试；
+// 保活写出前可以按上游读取结果重试；
 // 保活写出后 HTTP 状态码已提交，后续失败只写错误 JSON body，不再重试。
 func (ps *ProxyService) handleNonStreamAttemptWithKeepalive(
 	c *gin.Context,
@@ -217,7 +217,7 @@ func (ps *ProxyService) handleNonStreamAttemptWithKeepalive(
 
 	failureType, failureScope, errMsg := ps.classifyResponseErrorWithBody(upstreamResp, respResult.err)
 	if failureType != FailureTypeNone {
-		ps.captureUpstreamResponse(attempt, upstreamResp, ps.isDebugModeEnabled() && !keepalive.committed)
+		ps.captureUpstreamResponse(attempt, upstreamResp, proxyCtx.DebugMode)
 		drainAndCloseBody(upstreamResp)
 		if attempt != nil {
 			attempt.FailureType = failureType
@@ -298,6 +298,7 @@ func (ps *ProxyService) finishNonStreamKeepaliveBody(
 	committed bool,
 ) error {
 	attempt := proxyCtx.CurrentAttempt()
+	ps.captureAttemptUsage(proxyCtx, attempt, body)
 
 	if readErr != nil {
 		if ps.isTotalBudgetExceeded(c, proxyCtx, readErr) {
@@ -322,56 +323,14 @@ func (ps *ProxyService) finishNonStreamKeepaliveBody(
 		return readErr
 	}
 
-	if attempt != nil && ps.isDebugModeEnabled() {
+	if attempt != nil {
+		attempt.UpstreamResponseBodySize = int64(len(body))
+	}
+	if attempt != nil && proxyCtx.DebugMode {
 		attempt.UpstreamResponseBody = append([]byte(nil), body...)
 	}
 
-	if ps.isNonStreamSnifferEnabled() {
-		sniffResult, sniffErr := ps.responseSniffer.Sniff(upstreamResp, false, body, proxyCtx.TraceID)
-		if sniffErr != nil {
-			if committed {
-				return ps.finishNonStreamCommittedFailure(
-					c, proxyCtx, routeResult, attempt, upstreamResp,
-					sniffErr, FailureTypeSoft, FailureScopeNone, stageNonStreamRead, sniffErr.Error(),
-				)
-			}
-			ps.markAttemptRetry(attempt, upstreamResp, FailureTypeSoft, FailureScopeNone, stageNonStreamRead, sniffErr.Error())
-			return NewRetryableProxyError(sniffErr, FailureTypeSoft, FailureScopeNone, "非流式嗅探失败")
-		}
-		if sniffResult == nil {
-			if committed {
-				return ps.finishNonStreamCommittedFailure(
-					c, proxyCtx, routeResult, attempt, upstreamResp,
-					ErrEmptySniffResult, FailureTypeSoft, FailureScopeNone, stageNonStreamRead, ErrEmptySniffResult.Error(),
-				)
-			}
-			ps.markAttemptRetry(attempt, upstreamResp, FailureTypeSoft, FailureScopeNone, stageNonStreamRead, ErrEmptySniffResult.Error())
-			return NewRetryableProxyError(ErrEmptySniffResult, FailureTypeSoft, FailureScopeNone, "非流式嗅探结果为空")
-		}
-		if sniffResult.IsFake200 {
-			if committed {
-				return ps.finishNonStreamCommittedFailure(
-					c, proxyCtx, routeResult, attempt, upstreamResp,
-					ErrFake200Response, FailureTypeSoft, FailureScopeKey, stageNonStreamRead, ErrFake200Response.Error(),
-				)
-			}
-			ps.markAttemptRetry(attempt, upstreamResp, FailureTypeSoft, FailureScopeKey, stageNonStreamRead, ErrFake200Response.Error())
-			return NewRetryableProxyError(ErrFake200Response, FailureTypeSoft, FailureScopeKey, "非流式假200")
-		}
-	}
-
-	if valid, validateMsg := proxyCtx.Endpoint.ValidateResponse(upstreamResp.StatusCode, body); !valid {
-		validationErr := NewResponseValidationError(validateMsg)
-		if committed {
-			return ps.finishNonStreamCommittedFailure(
-				c, proxyCtx, routeResult, attempt, upstreamResp,
-				validationErr, FailureTypeSoft, FailureScopeModelConfig, stageNonStreamRead, validateMsg,
-			)
-		}
-		ps.markAttemptRetry(attempt, upstreamResp, FailureTypeSoft, FailureScopeModelConfig, stageNonStreamRead, validateMsg)
-		return NewRetryableProxyError(validationErr, FailureTypeSoft, FailureScopeModelConfig, "响应校验失败")
-	}
-
+	responseReadyAt := time.Now()
 	var (
 		forwardResult *NonStreamForwardResult
 		forwardErr    error
@@ -403,15 +362,19 @@ func (ps *ProxyService) finishNonStreamKeepaliveBody(
 		if committed {
 			return ps.finishNonStreamCommittedFailure(
 				c, proxyCtx, routeResult, attempt, upstreamResp,
-				ErrEmptySniffResult, FailureTypeSoft, FailureScopeNone, stageNonStreamForward, "非流式响应为空",
+				ErrEmptyResponse, FailureTypeSoft, FailureScopeNone, stageNonStreamForward, "非流式响应为空",
 			)
 		}
-		ps.markAttemptRetry(attempt, upstreamResp, FailureTypeSoft, FailureScopeNone, stageNonStreamForward, ErrEmptySniffResult.Error())
-		return NewRetryableProxyError(ErrEmptySniffResult, FailureTypeSoft, FailureScopeNone, "非流式响应为空")
+		ps.markAttemptRetry(attempt, upstreamResp, FailureTypeSoft, FailureScopeNone, stageNonStreamForward, ErrEmptyResponse.Error())
+		return NewRetryableProxyError(ErrEmptyResponse, FailureTypeSoft, FailureScopeNone, "非流式响应为空")
 	}
 
-	if ps.isDebugModeEnabled() {
+	if proxyCtx.DebugMode {
 		proxyCtx.ResponseBody = []byte(forwardResult.ResponseBody)
+	}
+	if len(body) > 0 {
+		first := responseReadyAt.Sub(proxyCtx.StartTime).Milliseconds()
+		proxyCtx.FirstContentMS = &first
 	}
 	ps.finalizeAttempt(attempt, upstreamResp, true, "")
 
@@ -463,7 +426,7 @@ func (ps *ProxyService) finishNonStreamCommittedFailure(
 	ps.recordRequestMetrics(false, proxyCtx.Model, routeResult, 0, 0)
 
 	responseBody, writeErr := ps.responseForwarder.ForwardLockedErrorBody(c, message, proxyCtx.TraceID)
-	if ps.isDebugModeEnabled() {
+	if proxyCtx.DebugMode {
 		proxyCtx.ResponseBody = []byte(responseBody)
 	}
 	if writeErr != nil {

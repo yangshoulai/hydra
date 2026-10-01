@@ -11,6 +11,9 @@ export interface QPSDataPoint {
 }
 
 export interface SuccessRateStats {
+ pending_requests: number
+ cancelled_requests: number
+ interrupted_requests: number
   total_requests: number
   success_requests: number
   failed_requests: number
@@ -136,7 +139,40 @@ function parseSSEBlock<T>(rawBlock: string): { event: string; data: T } | null {
   return { event: eventName, data: payload }
 }
 
+export interface ModelUsageDay {
+ date:string
+ model:string
+ start_at_ms:number
+ end_at_ms:number
+ input_tokens:number
+ output_tokens:number
+ cache_read_tokens:number
+ cache_write_tokens:number
+ reasoning_tokens:number
+ requests:number
+ unknown_requests:number
+ legacy_requests:number
+ input_known_requests:number
+ output_known_requests:number
+ total_known_requests:number
+ cache_read_known_requests:number
+ cache_write_known_requests:number
+ reasoning_known_requests:number
+}
+export interface ModelUsageTrend {
+ dates:string[]
+ rows:ModelUsageDay[]
+ timezone:string
+ retention_days:number
+ coverage_start:string|null
+ generated_at:string
+}
 class DashboardService {
+ async getUsageTrend(days=7,timezone='Asia/Shanghai'):Promise<ModelUsageTrend> {
+  const response=await apiClient.get('/admin/api/dashboard/usage-trend',{params:{days,timezone}})
+  return response.data.data
+ }
+
   async getMetrics(qpsRange: DashboardQPSRange = '1h'): Promise<DashboardMetrics> {
     const response = await apiClient.get('/admin/api/dashboard/metrics', {
       params: { qps_range: qpsRange },

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/yangshoulai/hydra/internal/endpoint"
+	"github.com/yangshoulai/hydra/internal/models"
 )
 
 // RetryCoordinator 重试协调器，控制单次请求最多路由尝试数。
@@ -70,10 +71,14 @@ type ProxyRouteSnapshot struct {
 
 // AttemptRecord 单次上游尝试的全量采集信息
 //
-// 仅在调试模式开启时，body/headers 字段才会被填充（见 proxy_service 的采集逻辑）。
-// 用于稍后持久化到 request_log_attempts 表。
+// 请求头始终采集，正文仅在调试模式下采集。
 type AttemptRecord struct {
+	Usage         *models.TokenUsage
+	ResponseID    string
+	ResponseModel string
+	ServiceTier   string
 	AttemptNum    int
+	TraceID       string
 	ChannelID     uint
 	ChannelName   string
 	ChannelModel  string
@@ -87,11 +92,13 @@ type AttemptRecord struct {
 	StartedAt  time.Time
 	DurationMS int64
 
-	UpstreamStatusCode      int
-	UpstreamRequestHeaders  http.Header
-	UpstreamRequestBody     []byte
-	UpstreamResponseHeaders http.Header
-	UpstreamResponseBody    []byte
+	UpstreamStatusCode       int
+	UpstreamRequestHeaders   http.Header
+	UpstreamRequestBody      []byte
+	UpstreamRequestBodySize  int64
+	UpstreamResponseHeaders  http.Header
+	UpstreamResponseBody     []byte
+	UpstreamResponseBodySize int64
 
 	Success      bool
 	FailureType  FailureType
@@ -102,19 +109,35 @@ type AttemptRecord struct {
 
 // ProxyContext 代理上下文（包含请求元信息与重试状态）
 type ProxyContext struct {
+	FirstContentMS *int64
+	SessionHash    string
+	SessionSource  string
+	SessionStatus  string
+	SessionReason  string
+	SessionEntry   *sessionEntry
+	SessionTTL     time.Duration
+	SessionStrict  bool
+	SessionVersion uint64
+	PreferredRoute *routeAffinity
+	RequiredRoute  *routeAffinity
+
 	TraceID              string            // 追踪 ID
 	Model                string            // 统一模型名
 	IsStreamRequest      bool              // 是否流式请求
 	Endpoint             endpoint.Endpoint // 当前端点
 	RequestBody          []byte            // 原始请求体
-	SuppressLogging      bool              // 是否跳过代理汇总日志与请求日志落库
-	ResponseStatusLocked bool              // 是否已提前提交响应状态码（例如非流式保活）
+	ReasoningEffort      string
+	DebugMode            bool
+	PendingLogCreated    bool
+	SuppressLogging      bool // 是否跳过代理汇总日志与请求日志落库
+	ResponseStatusLocked bool // 是否已提前提交响应状态码（例如非流式保活）
 
-	// 客户端侧日志采集（仅调试模式使用 headers / response body）
+	// 客户端侧日志采集；请求头始终保留，响应正文仅调试模式使用。
 	RequestHeaders http.Header // 入口处客户端请求头快照（脱敏前原文）
 	ResponseBody   []byte      // 最终转发给客户端的响应体
 
 	// Token 统计（成功后回填，用于请求日志持久化）
+	Usage            *models.TokenUsage
 	PromptTokens     int64
 	CompletionTokens int64
 
@@ -153,7 +176,7 @@ func NewProxyContext(traceID, model string, isStreamRequest bool, ep endpoint.En
 		LastFailureType:  FailureTypeNone,
 		LastFailureScope: FailureScopeNone,
 		LastFailureStage: "",
-		StartTime:        time.Now(),
+		StartTime:        time.Now().UTC(),
 		AttemptStartTime: time.Now(),
 	}
 }

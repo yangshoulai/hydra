@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/yangshoulai/hydra/internal/endpoint"
 	"github.com/yangshoulai/hydra/internal/models"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -239,6 +240,9 @@ func replaceEndpointTypeRows(tx *gorm.DB, configID uint, endpointTypes models.En
 	}
 	rows := make([]models.ChannelModelConfigEndpointType, 0, len(normalized))
 	for _, endpointType := range normalized {
+		if _, err := endpoint.Get(endpointType); err != nil {
+			continue
+		}
 		rows = append(rows, models.ChannelModelConfigEndpointType{
 			ChannelModelConfigID: configID,
 			EndpointType:         endpointType,

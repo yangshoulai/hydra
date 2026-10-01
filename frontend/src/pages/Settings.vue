@@ -14,6 +14,7 @@
     </section>
 
     <template v-else>
+      <div class="form-hint">配置状态：{{ applicationText }}<span v-if="application.listen_address"> · 当前监听 {{ application.listen_address }}</span><span v-if="application.error"> · {{ application.error }}</span></div>
       <section class="panel-card">
         <header class="panel-card__header">
           <h3 class="panel-card__title">服务与网络</h3>
@@ -169,6 +170,24 @@
 
           <div class="setting-row">
             <div class="setting-row__info">
+              <div class="setting-row__label">会话粘滞</div>
+              <div class="setting-row__desc">优先识别 Codex、Claude Code 的原生会话标识，同一会话复用相同渠道和密钥；通用客户端未提供会话标识时，改为按访问令牌复用渠道和密钥。原路由不可用时自动选择兼容路由，服务重启后重新建立绑定。</div>
+            </div>
+            <div class="setting-row__control">
+              <n-switch v-model:value="formData.proxy_session_affinity_enabled" aria-label="会话粘滞" />
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-row__info">
+              <div class="setting-row__label">会话空闲有效期（秒）</div>
+              <div class="setting-row__desc">仅在开启会话粘滞时生效。会话连续空闲超过此时长后，下一次请求重新选路；每次请求会刷新有效期。范围为 60–86400 秒，与请求超时和日志保留期无关。</div>
+            </div>
+            <div class="setting-row__control">
+              <n-input-number v-model:value="formData.proxy_session_affinity_ttl" :min="60" :max="86400" placeholder="默认 1800 秒（30 分钟）" style="width:100%" />
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-row__info">
               <div class="setting-row__label">渠道负载策略（兼容保留）</div>
               <div class="setting-row__desc">当前代理会把所有可用渠道模型放入同一个候选池，并只按渠道模型权重加权随机；渠道权重仅作为新建渠道模型的初始权重。</div>
             </div>
@@ -232,7 +251,7 @@
               <div class="setting-row__desc">限制代理入口读取的请求体大小，0 表示不限制。保存后对新请求立即生效。</div>
             </div>
             <div class="setting-row__control">
-              <n-input-number v-model:value="formData.proxy_max_body_mb" :min="0" :max="1024" style="width: 100%" placeholder="0-1024" />
+              <n-input-number v-model:value="formData.proxy_max_body_mb" :min="0" :max="1024" :step="0.25" style="width: 100%" placeholder="0-1024" />
             </div>
           </div>
 
@@ -242,7 +261,7 @@
               <div class="setting-row__desc">限制完整读取的上游 JSON、图片等响应，避免异常渠道耗尽内存；0 表示不限制。</div>
             </div>
             <div class="setting-row__control">
-              <n-input-number v-model:value="formData.proxy_max_response_mb" :min="0" :max="1024" style="width: 100%" placeholder="0-1024" />
+              <n-input-number v-model:value="formData.proxy_max_response_mb" :min="0" :max="1024" :step="0.25" style="width: 100%" placeholder="0-1024" />
             </div>
           </div>
 
@@ -315,7 +334,7 @@
 
       <section class="panel-card">
         <header class="panel-card__header">
-          <h3 class="panel-card__title">稳定性与嗅探</h3>
+          <h3 class="panel-card__title">稳定性</h3>
         </header>
         <div class="panel-card__body panel-card__body--flush">
           <div class="setting-row">
@@ -350,71 +369,6 @@
             </div>
           </div>
 
-          <div class="setting-row">
-            <div class="setting-row__info">
-              <div class="setting-row__label">非流式响应嗅探</div>
-              <div class="setting-row__desc">解析非流式响应正文，识别 HTTP 200 但业务失败的情况，计入熔断。</div>
-            </div>
-            <div class="setting-row__control">
-              <n-space align="center">
-                <n-switch v-model:value="formData.sniffer_non_stream_enabled" />
-                <n-tag :type="formData.sniffer_non_stream_enabled ? 'success' : 'default'" :bordered="false" size="small">
-                  {{ formData.sniffer_non_stream_enabled ? '已启用' : '已关闭' }}
-                </n-tag>
-              </n-space>
-            </div>
-          </div>
-
-          <div class="setting-row">
-            <div class="setting-row__info">
-              <div class="setting-row__label">流式响应嗅探</div>
-              <div class="setting-row__desc">预读前几个流式数据包，识别空流、假 200 和业务错误。与流式保活互斥。</div>
-            </div>
-            <div class="setting-row__control">
-              <n-space align="center">
-                <n-switch v-model:value="formData.sniffer_stream_enabled" />
-                <n-tag :type="formData.sniffer_stream_enabled ? 'success' : 'default'" :bordered="false" size="small">
-                  {{ formData.sniffer_stream_enabled ? '已启用' : '已关闭' }}
-                </n-tag>
-              </n-space>
-            </div>
-          </div>
-
-          <div class="setting-row">
-            <div class="setting-row__info">
-              <div class="setting-row__label">流式探测包数</div>
-              <div class="setting-row__desc">流式响应仅检查前 N 个数据包，避免扫描全量 body。</div>
-            </div>
-            <div class="setting-row__control">
-              <n-input-number
-                v-model:value="formData.sniffer_stream_packet_count"
-                :min="1"
-                :max="20"
-                :disabled="!formData.sniffer_stream_enabled"
-                style="width: 100%"
-                placeholder="1-20"
-              />
-            </div>
-          </div>
-
-          <div class="setting-row setting-row--block">
-            <div class="setting-row__info">
-              <div class="setting-row__label">错误关键词</div>
-              <div class="setting-row__desc">
-                响应文本中包含任一关键词即判定失败，可用于识别配额超限、鉴权失效等业务错误。每行一个。
-              </div>
-            </div>
-            <div class="setting-row__control setting-row__control--block">
-              <n-input
-                v-model:value="snifferKeywords"
-                type="textarea"
-                :disabled="!hasAnySnifferEnabled"
-                :autosize="{ minRows: 4, maxRows: 10 }"
-                placeholder="每行一个关键词，例如：&#10;rate limit&#10;insufficient quota&#10;invalid api key"
-                style="width: 100%"
-              />
-            </div>
-          </div>
         </div>
       </section>
 
@@ -487,7 +441,7 @@
           <div class="setting-row">
             <div class="setting-row__info">
               <div class="setting-row__label">日志保留天数</div>
-              <div class="setting-row__desc">访问日志在数据库中的保留天数，过期自动清理。</div>
+              <div class="setting-row__desc">请求记录及调用日志文件的保留天数，过期自动清理。</div>
             </div>
             <div class="setting-row__control">
               <n-input-number v-model:value="formData.log_retention_days" :min="1" :max="365" style="width: 100%" placeholder="1-365" />
@@ -563,28 +517,48 @@
           <div class="setting-row setting-row--block">
             <div class="setting-row__info">
               <div class="setting-row__label">客户端请求头配置档案</div>
-              <div class="setting-row__desc">
-                JSON 数组。模型测试时可选择某个档案附加请求头；Authorization、Content-Type、Host 等受保护字段不允许配置。
-              </div>
+              <div class="setting-row__desc">模型测试、模型同步和渠道健康检查可选用的请求头档案。</div>
             </div>
             <div class="setting-row__control setting-row__control--block">
-              <n-input
-                v-model:value="formData.model_test_client_header_profiles"
-                type="textarea"
-                :autosize="{ minRows: 6, maxRows: 14 }"
-                placeholder='例如：[{"id":"claude_code","name":"Claude Code","headers":{"anthropic-beta":"xxx"}}]'
-                style="width: 100%"
-              />
+              <div class="header-profiles">
+                <article v-for="(profile, index) in headerProfiles" :key="profile.uid" class="header-profile">
+                  <div class="header-profile__heading">
+                    <div><strong>{{ profile.name || '未命名档案' }}</strong><span class="header-profile__count">{{ profile.headers.length }} 个附加请求头</span></div>
+                    <div class="header-profile__actions">
+                      <n-button size="small" secondary @click="duplicateProfile(profile)">复制</n-button>
+                      <n-button size="small" tertiary type="error" @click="removeHeaderProfile(index)">删除</n-button>
+                    </div>
+                  </div>
+                  <div class="header-profile__meta">
+                    <n-input v-model:value="profile.id" placeholder="档案 ID，例如 claude_code" />
+                    <n-input v-model:value="profile.name" placeholder="显示名称，例如 Claude Code" />
+                  </div>
+                  <div class="header-profile__table-head"><span>请求头名称</span><span>请求头值</span><span /></div>
+                  <div v-for="(header, headerIndex) in profile.headers" :key="header.uid" class="header-profile__row">
+                    <n-input v-model:value="header.name" placeholder="例如 anthropic-beta" />
+                    <n-input v-model:value="header.value" placeholder="请输入值" />
+                    <n-button size="small" tertiary type="error" @click="profile.headers.splice(headerIndex, 1)">移除</n-button>
+                  </div>
+                  <div class="header-profile__footer">
+                    <n-button size="small" dashed :disabled="profile.headers.length >= 30" @click="addHeader(profile)">+ 添加请求头</n-button>
+                    <span class="form-hint">仅保存附加头，鉴权和协议必需头由系统自动处理。</span>
+                  </div>
+                </article>
+                <n-button size="small" dashed :disabled="headerProfiles.length >= 20" @click="addHeaderProfile">+ 添加请求头档案</n-button>
+                <div class="header-profiles__hint form-hint">用于模型测试、模型同步和健康检查的附加请求头。Authorization、Content-Type、Host 等受保护请求头由系统自动处理；最多保存 20 个档案，每个档案最多 30 个请求头。</div>
+              </div>
             </div>
           </div>
         </div>
       </section>
 
+      <SystemTools :server-port="formData.server_port" />
       <section class="settings-footer">
-        <n-space justify="end">
-          <n-button :disabled="isSaving" @click="handleReset">重置</n-button>
-          <n-button type="primary" :loading="isSaving" @click="handleSave">保存设置</n-button>
-        </n-space>
+ <n-button size="small" @click="restorePrevious">恢复上一批配置</n-button>
+        <div class="settings-footer__actions">
+          <n-button size="small" :disabled="isSaving" @click="handleReset">重置</n-button>
+          <n-button size="small" type="primary" :loading="isSaving" @click="handleSave">保存设置</n-button>
+        </div>
       </section>
     </template>
 
@@ -631,7 +605,7 @@
       <n-space vertical :size="6">
         <n-text>非流式保活会提前向客户端写出 JSON 空白字符，用于绕过中间代理长时间无响应导致的读超时。</n-text>
         <n-text depth="3" style="font-size: 12px">· 首个心跳写出后，HTTP 状态码会被锁定为 200</n-text>
-        <n-text depth="3" style="font-size: 12px">· 状态码锁定后，响应嗅探仍可记录失败，但不能再切换渠道重试</n-text>
+        <n-text depth="3" style="font-size: 12px">· 状态码锁定后即使上游失败，也不能再切换渠道重试</n-text>
         <n-text depth="3" style="font-size: 12px">· 上游失败时只能在 200 响应体内返回错误 JSON，可能影响部分客户端 SDK</n-text>
       </n-space>
       <template #action>
@@ -641,13 +615,24 @@
         </n-space>
       </template>
     </n-modal>
+    <n-drawer v-model:show="showSavePreview" :width="Math.min(520, drawerWidth)" :mask-closable="true">
+      <n-drawer-content title="应用配置修改" closable>
+        <p class="form-hint">本次仅提交 {{ Object.keys(pendingPatch).length }} 个修改项。服务端会校验配置是否被其他页面修改。</p>
+        <div v-for="(value,key) in pendingPatch" :key="key" class="setting-row">
+          <div class="setting-row__info"><div class="setting-row__label">{{ settingLabels[String(key)] || key }}</div></div>
+          <div>{{ displaySetting(String(key),savedPayload[key] || '') }} → {{ displaySetting(String(key),value) }}</div>
+        </div>
+        <template #footer><n-button type="primary" :loading="isSaving" @click="applySettings">确认应用</n-button></template>
+      </n-drawer-content>
+    </n-drawer>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   NAlert,
+ NDrawer, NDrawerContent,
   NButton,
   NCheckbox,
   NCheckboxGroup,
@@ -664,12 +649,108 @@ import {
   useMessage,
 } from 'naive-ui'
 import { settingsService } from '@/services/settingsService'
-import { DEFAULT_MODEL_TEST_CLIENT_HEADER_PROFILES_JSON, parseModelTestClientHeaderProfiles } from '@/utils/modelTestClientHeaders'
+import SystemTools from '@/components/SystemTools.vue'
+import { DEFAULT_MODEL_TEST_CLIENT_HEADER_PROFILES_JSON, parseModelTestClientHeaderProfiles, type ModelTestClientHeaderProfile } from '@/utils/modelTestClientHeaders'
 
 const dialog = useDialog()
 const message = useMessage()
 
+interface HeaderDraft {
+  uid: number
+  name: string
+  value: string
+}
+
+interface HeaderProfileDraft {
+  uid: number
+  id: string
+  name: string
+  headers: HeaderDraft[]
+}
+let nextHeaderUID = 0
+const headerProfiles = ref<HeaderProfileDraft[]>([])
+
+function loadHeaderProfiles(raw: string) {
+  headerProfiles.value = parseModelTestClientHeaderProfiles(raw).map((profile) => ({
+    uid: ++nextHeaderUID,
+    id: profile.id,
+    name: profile.name,
+    headers: Object.entries(profile.headers).map(([name, value]) => ({ uid: ++nextHeaderUID, name, value })),
+  }))
+}
+
+function addHeaderProfile() {
+  let suffix = headerProfiles.value.length + 1
+  while (headerProfiles.value.some((item) => item.id === `profile_${suffix}`)) suffix++
+  headerProfiles.value.push({ uid: ++nextHeaderUID, id: `profile_${suffix}`, name: '', headers: [] })
+}
+
+function removeHeaderProfile(index: number) {
+  headerProfiles.value.splice(index, 1)
+}
+
+function addHeader(profile: HeaderProfileDraft) {
+  profile.headers.push({ uid: ++nextHeaderUID, name: '', value: '' })
+}
+
+function serializeHeaderProfiles(): string | null {
+  if (headerProfiles.value.length > 20) {
+    message.error('最多支持 20 个档案')
+    return null
+  }
+  const ids = new Set<string>()
+  const profiles: ModelTestClientHeaderProfile[] = []
+  for (const draft of headerProfiles.value) {
+    const id = draft.id.trim()
+    const name = draft.name.trim()
+    if (!id || !name) {
+      message.error('请填写档案 ID 和显示名称')
+      return null
+    }
+    if (ids.has(id)) {
+      message.error(`档案 ID 重复：${id}`)
+      return null
+    }
+    ids.add(id)
+    if (draft.headers.length > 30) {
+      message.error(`档案 ${name} 最多支持 30 个请求头`)
+      return null
+    }
+    const headers: Record<string, string> = {}
+    const names = new Set<string>()
+    for (const header of draft.headers) {
+      const key = header.name.trim()
+      if (!key) {
+        message.error(`档案 ${name} 存在空的请求头名称`)
+        return null
+      }
+      if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(key)) {
+        message.error(`请求头名称无效：${key}`)
+        return null
+      }
+      if (['authorization', 'x-api-key', 'x-goog-api-key', 'cookie', 'set-cookie', 'content-type', 'content-length', 'host'].includes(key.toLowerCase())) {
+        message.error(`不允许配置受保护请求头：${key}`)
+        return null
+      }
+      if (names.has(key.toLowerCase())) {
+        message.error(`档案 ${name} 存在重复请求头：${key}`)
+        return null
+      }
+      if (header.value.length > 2000 || /[\r\n]/.test(header.value)) {
+        message.error(`请求头值无效：${key}`)
+        return null
+      }
+      names.add(key.toLowerCase())
+      headers[key] = header.value.trim()
+    }
+    profiles.push({ id, name, headers })
+  }
+  return JSON.stringify(profiles)
+}
+
 interface SettingsData {
+ proxy_session_affinity_enabled: boolean
+ proxy_session_affinity_ttl: number
   security_jwt_secret: string
   server_port: number
   server_read_timeout: number
@@ -694,9 +775,6 @@ interface SettingsData {
   proxy_rate_limit_global_burst: number
   proxy_rate_limit_token_rps: number
   proxy_rate_limit_token_burst: number
-  sniffer_non_stream_enabled: boolean
-  sniffer_stream_enabled: boolean
-  sniffer_stream_packet_count: number
   log_retention_days: number
   log_format: 'text' | 'json'
   log_debug_enabled: boolean
@@ -722,14 +800,15 @@ const showNonStreamKeepaliveConfirm = ref(false)
 const showTelegramConfigModal = ref(false)
 const isConfirming = ref(false)
 const isTestingTelegram = ref(false)
-const snifferKeywords = ref('')
 const telegramDraft = ref({
   bot_token: '',
   chat_id: '',
 })
 
 const formData = ref<SettingsData>({
-  security_jwt_secret: '',
+  proxy_session_affinity_enabled: false,
+ proxy_session_affinity_ttl: 1800,
+ security_jwt_secret: '',
   server_port: 8080,
   server_read_timeout: 120,
   server_write_timeout: 0,
@@ -753,9 +832,6 @@ const formData = ref<SettingsData>({
   proxy_rate_limit_global_burst: 600,
   proxy_rate_limit_token_rps: 60,
   proxy_rate_limit_token_burst: 120,
-  sniffer_non_stream_enabled: true,
-  sniffer_stream_enabled: true,
-  sniffer_stream_packet_count: 1,
   log_retention_days: 30,
   log_format: 'text',
   log_debug_enabled: false,
@@ -769,7 +845,6 @@ const formData = ref<SettingsData>({
   notification_telegram_chat_id: '',
 })
 
-const hasAnySnifferEnabled = computed(() => formData.value.sniffer_non_stream_enabled || formData.value.sniffer_stream_enabled)
 const telegramConfigured = computed(
   () => formData.value.notification_telegram_bot_token.trim().length > 0 && formData.value.notification_telegram_chat_id.trim().length > 0,
 )
@@ -832,11 +907,96 @@ const parseNotificationEvents = (value?: string) => {
   }
 }
 
+const savedPayload = ref<Record<string,string>>({})
+const pendingPatch = ref<Record<string,string>>({})
+const showSavePreview = ref(false)
+const drawerWidth = window.innerWidth
+const settingLabels: Record<string,string> = {"proxy_session_affinity_enabled": "会话粘滞", "proxy_session_affinity_ttl": "会话空闲有效期（秒）", "security_jwt_secret": "管理员登录签名密钥", "server_port": "服务端口", "server_read_timeout": "服务读取超时（秒）", "server_write_timeout": "服务写入超时（秒）", "circuit_breaker_failure_threshold": "熔断失败阈值", "circuit_breaker_cooling_duration": "熔断冷却时长（秒）", "proxy_network_url": "网络代理地址", "proxy_request_timeout": "单次调用超时（秒）", "proxy_total_timeout": "请求总时长（秒）", "proxy_upstream_header_timeout": "上游响应头超时（秒）", "proxy_stream_idle_timeout": "流式空闲超时（秒）", "proxy_keepalive_interval": "流式保活间隔（秒）", "proxy_non_stream_keepalive_enabled": "非流式保活", "proxy_non_stream_keepalive_first_delay": "非流式首次保活等待（秒）", "proxy_non_stream_keepalive_interval": "非流式保活间隔（秒）", "proxy_max_retry": "最大重试次数", "proxy_load_balance_strategy": "分配策略", "proxy_max_body_bytes": "请求体大小限制", "proxy_max_response_bytes": "响应体大小限制", "proxy_rate_limit_enabled": "请求限流", "proxy_rate_limit_global_rps": "全局每秒请求数", "proxy_rate_limit_global_burst": "全局突发请求数", "proxy_rate_limit_token_rps": "单令牌每秒请求数", "proxy_rate_limit_token_burst": "单令牌突发请求数", "log_retention_days": "请求日志保留天数", "log_format": "运行日志格式", "log_debug_enabled": "调试模式", "model_test_prompt": "默认测试提示词", "model_test_user_agent": "测试客户端标识", "model_test_client_header_profiles": "客户端请求头档案", "notification_enabled": "通知开关", "notification_channel": "通知渠道", "notification_events": "通知事件", "notification_telegram_bot_token": "Telegram Bot Token", "notification_telegram_chat_id": "Telegram Chat ID"}
+const application = ref<{state:string;error?:string;listen_address?:string}>({state:'applied'})
+let applicationTimer: ReturnType<typeof setTimeout> | undefined
+const applicationText = computed(() => ({applied:'已生效',pending_restart:'已保存，等待重启',failed:'配置应用失败'}[application.value.state] || application.value.state))
+function buildSettings(serializedHeaderProfiles: string): Record<string,string> { return {
+        proxy_session_affinity_enabled: formData.value.proxy_session_affinity_enabled.toString(),
+ proxy_session_affinity_ttl: formData.value.proxy_session_affinity_ttl.toString(),
+ security_jwt_secret: formData.value.security_jwt_secret.trim(),
+        server_port: formData.value.server_port.toString(),
+        server_read_timeout: formData.value.server_read_timeout.toString(),
+        server_write_timeout: formData.value.server_write_timeout.toString(),
+        circuit_breaker_failure_threshold: formData.value.circuit_breaker_failure_threshold.toString(),
+        circuit_breaker_cooling_duration: formData.value.circuit_breaker_cooling_duration.toString(),
+        proxy_network_url: formData.value.proxy_network_url.trim(),
+        proxy_request_timeout: formData.value.proxy_request_timeout.toString(),
+        proxy_total_timeout: Math.max(0, formData.value.proxy_total_timeout).toString(),
+        proxy_upstream_header_timeout: Math.max(0, formData.value.proxy_upstream_header_timeout).toString(),
+        proxy_stream_idle_timeout: Math.max(0, formData.value.proxy_stream_idle_timeout).toString(),
+        proxy_keepalive_interval: formData.value.proxy_keepalive_interval.toString(),
+        proxy_non_stream_keepalive_enabled: formData.value.proxy_non_stream_keepalive_enabled.toString(),
+        proxy_non_stream_keepalive_first_delay: Math.max(0, formData.value.proxy_non_stream_keepalive_first_delay).toString(),
+        proxy_non_stream_keepalive_interval: Math.max(0, formData.value.proxy_non_stream_keepalive_interval).toString(),
+        proxy_max_retry: formData.value.proxy_max_retry.toString(),
+        proxy_load_balance_strategy: formData.value.proxy_load_balance_strategy,
+        proxy_max_body_bytes: Math.round(Math.max(0, formData.value.proxy_max_body_mb) * 1024 * 1024).toString(),
+        proxy_max_response_bytes: Math.round(Math.max(0, formData.value.proxy_max_response_mb) * 1024 * 1024).toString(),
+        proxy_rate_limit_enabled: formData.value.proxy_rate_limit_enabled.toString(),
+        proxy_rate_limit_global_rps: Math.max(0, formData.value.proxy_rate_limit_global_rps).toString(),
+        proxy_rate_limit_global_burst: Math.max(0, formData.value.proxy_rate_limit_global_burst).toString(),
+        proxy_rate_limit_token_rps: Math.max(0, formData.value.proxy_rate_limit_token_rps).toString(),
+        proxy_rate_limit_token_burst: Math.max(0, formData.value.proxy_rate_limit_token_burst).toString(),
+        log_retention_days: formData.value.log_retention_days.toString(),
+        log_format: formData.value.log_format,
+        log_debug_enabled: debugModeEnabled.value.toString(),
+        model_test_prompt: formData.value.model_test_prompt.trim(),
+        model_test_user_agent: formData.value.model_test_user_agent.trim(),
+        model_test_client_header_profiles: serializedHeaderProfiles,
+        notification_enabled: formData.value.notification_enabled.toString(),
+        notification_channel: formData.value.notification_channel,
+        notification_events: JSON.stringify(formData.value.notification_events),
+        notification_telegram_bot_token: formData.value.notification_telegram_bot_token.trim(),
+        notification_telegram_chat_id: formData.value.notification_telegram_chat_id.trim(),
+      } }
+function displaySetting(key:string,value:string) {
+  if (/secret|token|profiles|network_url/.test(key)) return value ? '已配置（内容隐藏）' : '未配置'
+  return value
+}
+async function refreshApplication() {
+  if (applicationTimer) clearTimeout(applicationTimer)
+  try {
+    application.value = await settingsService.getApplicationStatus()
+  } catch { application.value = {state:'pending_restart',error:'暂未连接到服务；若修改了端口，请使用新端口访问后台'} }
+  if (application.value.state === 'pending_restart') applicationTimer = setTimeout(() => { void refreshApplication() },1500)
+}
+async function restorePrevious() {
+ dialog.warning({title:'恢复上一批配置',content:'将恢复最近一次保存前的配置值，并重新应用相关服务。',positiveText:'恢复',negativeText:'取消',onPositiveClick:async()=>{try{await settingsService.restorePrevious();message.success('已恢复上一批配置');await loadSettings()}catch(err:any){message.error(err?.response?.data?.message||'恢复配置失败')}}})
+}
+async function applySettings() {
+  isSaving.value = true
+  try {
+    const expected = Object.fromEntries(Object.keys(pendingPatch.value).map(key => [key,savedPayload.value[key] || '']))
+    const result = await settingsService.updateSettings({settings:pendingPatch.value,expected_settings:expected})
+    Object.assign(savedPayload.value,pendingPatch.value)
+    application.value = result.application || {state:'applied'}
+    showSavePreview.value = false
+    message.success(application.value.state === 'pending_restart' ? '配置已保存，正在应用' : '配置已保存并生效')
+    if (applicationTimer) clearTimeout(applicationTimer)
+    applicationTimer = setTimeout(() => { void refreshApplication() },1500)
+  } catch (error: any) { message.error(error?.response?.data?.message || '保存设置失败') }
+  finally { isSaving.value = false }
+}
+function duplicateProfile(profile:HeaderProfileDraft) {
+  if(headerProfiles.value.length>=20)return
+  let id = `${profile.id}_copy`;while(headerProfiles.value.some(p=>p.id===id))id += '_copy'
+  headerProfiles.value.push({uid:++nextHeaderUID,id,name:`${profile.name} 副本`,headers:profile.headers.map(h=>({uid:++nextHeaderUID,name:h.name,value:h.value}))})
+}
+onUnmounted(() => { if(applicationTimer)clearTimeout(applicationTimer) })
+
 const loadSettings = async () => {
   isLoading.value = true
   loadError.value = ''
   try {
     const settings = await settingsService.getAllSettings()
+    if (settings.proxy_session_affinity_enabled !== undefined) formData.value.proxy_session_affinity_enabled = settings.proxy_session_affinity_enabled === 'true'
+    if (settings.proxy_session_affinity_ttl !== undefined) formData.value.proxy_session_affinity_ttl = Number(settings.proxy_session_affinity_ttl)
+
 
     isConfirming.value = true
 
@@ -892,11 +1052,11 @@ const loadSettings = async () => {
     }
     if (settings.proxy_max_body_bytes !== undefined) {
       const bytes = Math.max(0, parseInt(settings.proxy_max_body_bytes) || 0)
-      formData.value.proxy_max_body_mb = Math.round(bytes / 1024 / 1024)
+      formData.value.proxy_max_body_mb = bytes / 1024 / 1024
     }
     if (settings.proxy_max_response_bytes !== undefined) {
       const bytes = Math.max(0, parseInt(settings.proxy_max_response_bytes) || 0)
-      formData.value.proxy_max_response_mb = Math.round(bytes / 1024 / 1024)
+      formData.value.proxy_max_response_mb = bytes / 1024 / 1024
     }
     if (settings.proxy_rate_limit_enabled !== undefined) {
       formData.value.proxy_rate_limit_enabled = settings.proxy_rate_limit_enabled === 'true'
@@ -912,20 +1072,6 @@ const loadSettings = async () => {
     }
     if (settings.proxy_rate_limit_token_burst !== undefined) {
       formData.value.proxy_rate_limit_token_burst = Math.max(0, parseInt(settings.proxy_rate_limit_token_burst) || 0)
-    }
-    const legacySnifferEnabled = settings.sniffer_enabled !== undefined ? settings.sniffer_enabled === 'true' : true
-    if (settings.sniffer_non_stream_enabled !== undefined) {
-      formData.value.sniffer_non_stream_enabled = settings.sniffer_non_stream_enabled === 'true'
-    } else {
-      formData.value.sniffer_non_stream_enabled = legacySnifferEnabled
-    }
-    if (settings.sniffer_stream_enabled !== undefined) {
-      formData.value.sniffer_stream_enabled = settings.sniffer_stream_enabled === 'true'
-    } else {
-      formData.value.sniffer_stream_enabled = legacySnifferEnabled
-    }
-    if (settings.sniffer_stream_packet_count) {
-      formData.value.sniffer_stream_packet_count = Math.max(1, parseInt(settings.sniffer_stream_packet_count))
     }
     if (settings.log_retention_days) formData.value.log_retention_days = parseInt(settings.log_retention_days)
     if (settings.log_format !== undefined) {
@@ -944,6 +1090,7 @@ const loadSettings = async () => {
       formData.value.model_test_client_header_profiles =
         settings.model_test_client_header_profiles || DEFAULT_MODEL_TEST_CLIENT_HEADER_PROFILES_JSON
     }
+    loadHeaderProfiles(formData.value.model_test_client_header_profiles)
     if (settings.notification_enabled !== undefined) {
       formData.value.notification_enabled = settings.notification_enabled === 'true'
     }
@@ -960,17 +1107,8 @@ const loadSettings = async () => {
       formData.value.notification_telegram_chat_id = settings.notification_telegram_chat_id || ''
     }
 
-    if (settings.sniffer_plain_text_error_rules) {
-      try {
-        const keywords = JSON.parse(settings.sniffer_plain_text_error_rules)
-        snifferKeywords.value = Array.isArray(keywords) ? keywords.join('\n') : ''
-      } catch {
-        snifferKeywords.value = ''
-      }
-    } else {
-      snifferKeywords.value = ''
-    }
-
+    savedPayload.value = buildSettings(serializeHeaderProfiles() || '[]')
+    void refreshApplication()
     setTimeout(() => {
       isConfirming.value = false
     }, 0)
@@ -1099,24 +1237,8 @@ const handleSave = async () => {
     message.error('日志保留天数必须大于 0')
     return
   }
-  let parsedClientHeaderProfiles: unknown = []
-  try {
-    parsedClientHeaderProfiles = JSON.parse(formData.value.model_test_client_header_profiles || '[]')
-  } catch {
-    message.error('客户端请求头配置档案必须是合法 JSON')
-    return
-  }
-  if (!Array.isArray(parsedClientHeaderProfiles)) {
-    message.error('客户端请求头配置档案必须是 JSON 数组')
-    return
-  }
-  if (parsedClientHeaderProfiles.length > 0) {
-    const profiles = parseModelTestClientHeaderProfiles(formData.value.model_test_client_header_profiles)
-    if (profiles.length === 0) {
-      message.error('客户端请求头配置档案必须是包含 id/name/headers 的 JSON 数组')
-      return
-    }
-  }
+  const serializedHeaderProfiles = serializeHeaderProfiles()
+  if (serializedHeaderProfiles === null) return
   if (formData.value.notification_enabled) {
     if (!telegramConfigured.value) {
       message.error('开启通知前请先完成 Telegram Bot Token 和 Chat ID 配置')
@@ -1130,56 +1252,12 @@ const handleSave = async () => {
 
   isSaving.value = true
   try {
-    const keywords = snifferKeywords.value
-      .split('\n')
-      .map((item) => item.trim())
-      .filter((item) => item.length > 0)
+    const draft = buildSettings(serializedHeaderProfiles)
+    const patch = Object.fromEntries(Object.entries(draft).filter(([key,value]) => savedPayload.value[key] !== value))
+    if (!Object.keys(patch).length) { message.info('没有需要保存的修改'); return }
+    pendingPatch.value = patch
+    showSavePreview.value = true
 
-    await settingsService.updateSettings({
-      settings: {
-        security_jwt_secret: formData.value.security_jwt_secret.trim(),
-        server_port: formData.value.server_port.toString(),
-        server_read_timeout: formData.value.server_read_timeout.toString(),
-        server_write_timeout: formData.value.server_write_timeout.toString(),
-        circuit_breaker_failure_threshold: formData.value.circuit_breaker_failure_threshold.toString(),
-        circuit_breaker_cooling_duration: formData.value.circuit_breaker_cooling_duration.toString(),
-        proxy_network_url: formData.value.proxy_network_url.trim(),
-        proxy_request_timeout: formData.value.proxy_request_timeout.toString(),
-        proxy_total_timeout: Math.max(0, formData.value.proxy_total_timeout).toString(),
-        proxy_upstream_header_timeout: Math.max(0, formData.value.proxy_upstream_header_timeout).toString(),
-        proxy_stream_idle_timeout: Math.max(0, formData.value.proxy_stream_idle_timeout).toString(),
-        proxy_keepalive_interval: formData.value.proxy_keepalive_interval.toString(),
-        proxy_non_stream_keepalive_enabled: formData.value.proxy_non_stream_keepalive_enabled.toString(),
-        proxy_non_stream_keepalive_first_delay: Math.max(0, formData.value.proxy_non_stream_keepalive_first_delay).toString(),
-        proxy_non_stream_keepalive_interval: Math.max(0, formData.value.proxy_non_stream_keepalive_interval).toString(),
-        proxy_max_retry: formData.value.proxy_max_retry.toString(),
-        proxy_load_balance_strategy: formData.value.proxy_load_balance_strategy,
-        proxy_max_body_bytes: Math.round(Math.max(0, formData.value.proxy_max_body_mb) * 1024 * 1024).toString(),
-        proxy_max_response_bytes: Math.round(Math.max(0, formData.value.proxy_max_response_mb) * 1024 * 1024).toString(),
-        proxy_rate_limit_enabled: formData.value.proxy_rate_limit_enabled.toString(),
-        proxy_rate_limit_global_rps: Math.max(0, formData.value.proxy_rate_limit_global_rps).toString(),
-        proxy_rate_limit_global_burst: Math.max(0, formData.value.proxy_rate_limit_global_burst).toString(),
-        proxy_rate_limit_token_rps: Math.max(0, formData.value.proxy_rate_limit_token_rps).toString(),
-        proxy_rate_limit_token_burst: Math.max(0, formData.value.proxy_rate_limit_token_burst).toString(),
-        sniffer_non_stream_enabled: formData.value.sniffer_non_stream_enabled.toString(),
-        sniffer_stream_enabled: formData.value.sniffer_stream_enabled.toString(),
-        sniffer_stream_packet_count: Math.max(1, formData.value.sniffer_stream_packet_count).toString(),
-        log_retention_days: formData.value.log_retention_days.toString(),
-        log_format: formData.value.log_format,
-        log_debug_enabled: debugModeEnabled.value.toString(),
-        model_test_prompt: formData.value.model_test_prompt.trim(),
-        model_test_user_agent: formData.value.model_test_user_agent.trim(),
-        model_test_client_header_profiles: formData.value.model_test_client_header_profiles.trim() || '[]',
-        notification_enabled: formData.value.notification_enabled.toString(),
-        notification_channel: formData.value.notification_channel,
-        notification_events: JSON.stringify(formData.value.notification_events),
-        notification_telegram_bot_token: formData.value.notification_telegram_bot_token.trim(),
-        notification_telegram_chat_id: formData.value.notification_telegram_chat_id.trim(),
-        sniffer_plain_text_error_rules: JSON.stringify(keywords),
-      },
-    })
-
-    message.success('设置已保存')
   } catch {
     message.error('保存设置失败')
   } finally {
@@ -1212,9 +1290,13 @@ onMounted(() => {
 
 .settings-footer {
   display: flex;
-  justify-content: flex-end;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
   padding: 4px 0 8px;
 }
+
+.settings-footer__actions { display: flex; align-items: center; gap: 8px; }
 
 .panel-card__body--flush {
   padding: 0 18px;
@@ -1331,6 +1413,43 @@ onMounted(() => {
   line-height: 1.45;
 }
 
+.header-profiles,
+.header-profile {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+}
+.header-profiles__hint { padding: 10px 12px; border: 1px dashed var(--hydra-border); border-radius: 8px; background: rgba(248,248,248,.72); }
+
+.header-profile {
+  padding: 16px;
+  border: 1px solid var(--hydra-border);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.7);
+}
+
+.header-profile__heading,
+.header-profile__meta,
+.header-profile__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.header-profile__heading { display: flex; justify-content: space-between; }
+.header-profile__heading strong { font-size: 14px; font-weight: 650; }
+.header-profile__count { margin-left: 8px; color: var(--hydra-text-tertiary); font-size: 12px; }
+.header-profile__actions { display: flex; gap: 6px; }
+.header-profile__meta { grid-template-columns: 1fr 1fr; margin-top: 12px; }
+.header-profile__table-head { display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; margin-top: 14px; color: var(--hydra-text-tertiary); font-size: 11px; }
+.header-profile__footer { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+
+.header-profile > .n-button {
+  align-self: flex-start;
+}
+
 @media (max-width: 820px) {
   .setting-row {
     grid-template-columns: 1fr;
@@ -1355,5 +1474,11 @@ onMounted(() => {
   .notification-event-grid {
     grid-template-columns: 1fr;
   }
+  .header-profile__meta,
+  .header-profile__row {
+    grid-template-columns: 1fr;
+  }
+  .header-profile__table-head { display: none; }
+  .header-profile__footer { align-items: flex-start; flex-direction: column; }
 }
 </style>

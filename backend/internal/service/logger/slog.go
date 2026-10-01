@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"gopkg.in/natefinch/lumberjack.v2"
@@ -59,21 +60,8 @@ func InitLogger(cfg *LoggerConfig) (*slog.Logger, error) {
 		},
 	}
 
-	var writers []io.Writer
-	writers = append(writers, os.Stderr)
-
-	if cfg.EnableFile && cfg.FilePath != "" {
-		fileWriter := &lumberjack.Logger{
-			Filename:   cfg.FilePath,
-			MaxSize:    cfg.MaxSize,
-			MaxBackups: cfg.MaxBackups,
-			MaxAge:     cfg.MaxAge,
-			Compress:   cfg.Compress,
-		}
-		writers = append(writers, fileWriter)
-	}
-
-	multiWriter := io.MultiWriter(writers...)
+	runtimeOutput.configure(cfg)
+	multiWriter := &runtimeOutput
 
 	handler := &runtimeHandler{
 		text: slog.NewTextHandler(multiWriter, opts),
@@ -159,4 +147,49 @@ func normalizeLogFormat(format string) string {
 	default:
 		return LogFormatText
 	}
+}
+
+// 所有派生 handler 共享同一 writer，替换时等待正在进行的写入结束。
+type dynamicWriter struct {
+	mu   sync.Mutex
+	cfg  LoggerConfig
+	file *lumberjack.Logger
+}
+
+var runtimeOutput dynamicWriter
+
+func (w *dynamicWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	writer := io.Writer(os.Stderr)
+	if w.file != nil {
+		writer = io.MultiWriter(os.Stderr, w.file)
+	}
+	return writer.Write(p)
+}
+func (w *dynamicWriter) configure(cfg *LoggerConfig) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.file != nil {
+		_ = w.file.Close()
+		w.file = nil
+	}
+	w.cfg = *cfg
+	if cfg.EnableFile && cfg.FilePath != "" {
+		w.file = &lumberjack.Logger{Filename: cfg.FilePath, MaxSize: cfg.MaxSize, MaxBackups: cfg.MaxBackups, MaxAge: cfg.MaxAge, Compress: cfg.Compress}
+	}
+}
+func UpdateFileConfig(enabled bool, size, backups, age int, compress bool) {
+	runtimeOutput.mu.Lock()
+	cfg := runtimeOutput.cfg
+	runtimeOutput.mu.Unlock()
+	if cfg.EnableFile == enabled && cfg.MaxSize == size && cfg.MaxBackups == backups && cfg.MaxAge == age && cfg.Compress == compress {
+		return
+	}
+	cfg.EnableFile = enabled
+	cfg.MaxSize = size
+	cfg.MaxBackups = backups
+	cfg.MaxAge = age
+	cfg.Compress = compress
+	runtimeOutput.configure(&cfg)
 }

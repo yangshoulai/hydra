@@ -194,7 +194,7 @@ func (rf *ResponseForwarder) writeBodyChunks(c *gin.Context, body []byte) error 
 }
 
 // ForwardNonStreamResponse 转发非流式响应
-// 调用方负责在进入该函数前完成嗅探与响应校验。
+// 调用方负责在进入该函数前读取上游响应体。
 func (rf *ResponseForwarder) ForwardNonStreamResponse(
 	c *gin.Context,
 	upstreamResp *http.Response,
@@ -239,7 +239,7 @@ func (rf *ResponseForwarder) ForwardLockedNonStreamBody(
 }
 
 // ForwardStreamResponse 转发流式响应
-// 调用方负责在进入该函数前完成嗅探与探测缓存回灌。
+// 调用方负责关闭上游响应体。
 func (rf *ResponseForwarder) ForwardStreamResponse(
 	c *gin.Context,
 	upstreamResp *http.Response,
@@ -257,7 +257,7 @@ func (rf *ResponseForwarder) ForwardStreamResponse(
 	capture := newStreamCapture(maxStreamCaptureBytes)
 	streamCounter := newStreamChunkCounter()
 	modelRewriter := (*streamModelRewriter)(nil)
-	// Gemini 等端点的流式响应并不保证采用 SSE；只能在明确的 SSE 响应中按 data 行改写。
+	// 仅在明确的 SSE 响应中按 data 行改写。
 	// 否则为了等换行而缓存，会把非 SSE 的长流误变成全量缓冲。
 	if isSSEContentType(upstreamResp.Header.Get("Content-Type")) {
 		modelRewriter = newStreamModelRewriter(channelModel, model)
@@ -301,12 +301,15 @@ func (rf *ResponseForwarder) ForwardStreamResponse(
 
 	resultCh := make(chan streamReadResult)
 	stopCh := make(chan struct{})
-	defer close(stopCh)
+	readerDone := make(chan struct{})
 	defer func() {
+		close(stopCh)
 		_ = upstreamResp.Body.Close()
+		<-readerDone
 	}()
 
 	go func(body io.ReadCloser) {
+		defer close(readerDone)
 		chunkBuf := make([]byte, 1024)
 		for {
 			n, readErr := body.Read(chunkBuf)

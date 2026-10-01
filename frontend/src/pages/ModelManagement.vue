@@ -176,7 +176,7 @@ const filters = reactive<ModelListParams>({
 })
 
 const sortState = reactive({
-  columnKey: '' as 'id' | 'name' | '',
+  columnKey: '' as 'id' | 'name' | 'provider' | '',
   order: false as boolean | 'asc' | 'desc',
 })
 
@@ -280,23 +280,14 @@ const columns = computed<DataTableColumns<Model>>(() => [
   {
     title: '厂商',
     key: 'provider',
-    width: 90,
-    align: 'center',
+    width: 150,
+    sortable: true,
+    sorter: 'default',
+    sortOrder: getSortOrder('provider'),
+    ellipsis: { tooltip: true },
     render: (row) => {
       const label = row.provider?.name || '未设置'
-      return h(
-          NTooltip,
-          null,
-          {
-            trigger: () =>
-                h(
-                    'span',
-                    {class: 'provider-cell'},
-                    [h(ProviderIcon, {iconURL: row.provider?.icon, alt: label, size: 22})],
-                ),
-            default: () => label,
-          },
-      )
+      return h(NSpace, { size: 8, align: 'center' }, { default: () => [h(ProviderIcon, { iconURL: row.provider?.icon, alt: label, size: 20 }), h(NText, null, { default: () => label })] })
     },
   },
   {
@@ -388,7 +379,7 @@ function renderActionIcon(options: {
 
 function handleSorterChange(sorter: { columnKey: string; order: 'ascend' | 'descend' | false }) {
   if (sorter.columnKey) {
-    sortState.columnKey = sorter.columnKey as 'id' | 'name'
+    sortState.columnKey = sorter.columnKey as 'id' | 'name' | 'provider'
     sortState.order = sorter.order === 'ascend' ? 'asc' : sorter.order === 'descend' ? 'desc' : false
   } else {
     sortState.columnKey = ''

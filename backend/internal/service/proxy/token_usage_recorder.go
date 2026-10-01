@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/yangshoulai/hydra/internal/models"
 	"github.com/yangshoulai/hydra/internal/repository"
 )
 
@@ -146,27 +147,58 @@ func (r *TokenUsageRecorder) process(ev tokenUsageEvent) {
 	}
 }
 
-// Close 停止接收新事件并取消 worker 正在执行的写库操作。
-// 停机优先于统计完整性：遗留队列被丢弃，避免 SQLite 卡顿令重启无限等待。
-// 幂等且与并发 Record 安全。
+// RecordUsage 用量事实采用有界同步提交；不会在队列满时静默丢弃。
+func (r *TokenUsageRecorder) RecordUsage(record *models.RequestUsageRecord) {
+	if r == nil || r.modelConfigRepo == nil {
+		return
+	}
+	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		r.dropped.Add(1)
+		return
+	}
+	r.wg.Add(1)
+	r.mu.Unlock()
+	defer r.wg.Done()
+	ctx, cancel := context.WithTimeout(r.workerCtx, 5*time.Second)
+	defer cancel()
+	var err error
+	for retry := 0; retry < 3; retry++ {
+		err = r.modelConfigRepo.SaveUsage(ctx, record)
+		if err == nil {
+			return
+		}
+		if ctx.Err() != nil {
+			break
+		}
+		select {
+		case <-time.After(time.Duration(retry+1) * 100 * time.Millisecond):
+		case <-ctx.Done():
+		}
+	}
+	r.dropped.Add(1)
+	r.logger.Error("用量事实写入失败", slog.String("trace_id", record.TraceID), slog.Int("attempt_num", record.AttemptNum), slog.String("error", err.Error()))
+}
+
 func (r *TokenUsageRecorder) Close() {
 	r.stopOnce.Do(func() {
 		r.mu.Lock()
 		r.closed = true
-		pending := len(r.ch)
 		close(r.ch)
+		r.mu.Unlock()
+		done := make(chan struct{})
+		go func() { r.wg.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			if r.cancelWorkers != nil {
+				r.cancelWorkers()
+			}
+			<-done
+		}
 		if r.cancelWorkers != nil {
 			r.cancelWorkers()
 		}
-		r.mu.Unlock()
-		if pending > 0 {
-			r.dropped.Add(uint64(pending))
-			if r.logger != nil {
-				r.logger.Warn("服务停止，已丢弃未写入的 Token 统计事件",
-					slog.Int("dropped_on_shutdown", pending),
-				)
-			}
-		}
-		r.wg.Wait()
 	})
 }

@@ -64,6 +64,8 @@ func (rb *RequestBuilder) BuildProxyRequest(
 		modifiedBody = updatedBody
 		req.Body = io.NopCloser(bytes.NewBuffer(modifiedBody))
 		req.ContentLength = int64(len(modifiedBody))
+		replayBody := append([]byte(nil), modifiedBody...)
+		req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(replayBody)), nil }
 	}
 
 	return req, originalBody, nil
@@ -121,10 +123,6 @@ func (rb *RequestBuilder) copyHeaders(src *http.Request, dst *http.Request) {
 
 // IsStreamRequest 判断是否为流式请求
 func (rb *RequestBuilder) IsStreamRequest(body []byte, endpointType string, requestPath string) bool {
-	if endpointType == endpoint.TypeGemini {
-		return strings.Contains(requestPath, ":streamGenerateContent")
-	}
-
 	var reqData map[string]any
 	if err := json.Unmarshal(body, &reqData); err != nil {
 		return false

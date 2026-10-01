@@ -3,15 +3,19 @@ package scheduler
 import (
 	"context"
 	"log/slog"
+	"sync"
+	"time"
 
 	"github.com/robfig/cron/v3"
 )
 
 // CronScheduler 定时任务调度器
 type CronScheduler struct {
-	logger *slog.Logger
-	cron   *cron.Cron
-	jobs   map[string]cron.EntryID
+	statusMu sync.RWMutex
+	status   map[string]JobResult
+	logger   *slog.Logger
+	cron     *cron.Cron
+	jobs     map[string]cron.EntryID
 }
 
 // NewCronScheduler 创建定时任务调度器
@@ -23,6 +27,7 @@ func NewCronScheduler(logger *slog.Logger) *CronScheduler {
 		logger: logger,
 		cron:   c,
 		jobs:   make(map[string]cron.EntryID),
+		status: make(map[string]JobResult),
 	}
 }
 
@@ -50,7 +55,16 @@ func (s *CronScheduler) AddJob(name string, spec string, task ScheduledTask) err
 			slog.String("job_name", name),
 		)
 
-		if err := task(ctx); err != nil {
+		err := task(ctx)
+		s.statusMu.Lock()
+		s.status[name] = JobResult{FinishedAt: time.Now(), Success: err == nil}
+		if err != nil {
+			result := s.status[name]
+			result.Error = err.Error()
+			s.status[name] = result
+		}
+		s.statusMu.Unlock()
+		if err != nil {
 			s.logger.Error("定时任务执行失败",
 				slog.String("job_name", name),
 				slog.String("error", err.Error()),
@@ -97,3 +111,19 @@ const (
 	// EveryHour 每小时执行
 	EveryHour = "0 0 * * * *"
 )
+
+type JobResult struct {
+	FinishedAt time.Time `json:"finished_at"`
+	Success    bool      `json:"success"`
+	Error      string    `json:"error"`
+}
+
+func (s *CronScheduler) JobStatus() map[string]JobResult {
+	s.statusMu.RLock()
+	defer s.statusMu.RUnlock()
+	result := make(map[string]JobResult, len(s.status))
+	for k, v := range s.status {
+		result[k] = v
+	}
+	return result
+}

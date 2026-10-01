@@ -107,6 +107,12 @@ func (h *ChannelModelHandler) CreateChannelModel(c *gin.Context) {
 	if len(endpointTypes) == 0 {
 		endpointTypes = []string{endpoint.TypeOpenAIChatCompletions}
 	}
+	for _, endpointType := range endpointTypes {
+		if _, err := endpoint.Get(endpointType); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "unsupported endpoint type: " + endpointType})
+			return
+		}
+	}
 	keyGroups := req.KeyGroups
 	if len(keyGroups) == 0 {
 		keyGroups = []string{"Default"}
@@ -232,6 +238,14 @@ func (h *ChannelModelHandler) UpdateChannelModel(c *gin.Context) {
 	}
 	if req.Remark != "" {
 		modelConfig.Remark = req.Remark
+	}
+	if modelConfig.Status == "active" {
+		for _, endpointType := range modelConfig.EndpointTypes {
+			if _, err := endpoint.Get(endpointType); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "unsupported endpoint type: " + endpointType})
+				return
+			}
+		}
 	}
 
 	// 保存更新

@@ -112,7 +112,7 @@ func TestSSEEventBoundaryTrackerWaitsForCompleteEventBoundary(t *testing.T) {
 func TestCaptureStreamForwardDebugResponseIncludesPartialStreamAndKeepalive(t *testing.T) {
 	service := &ProxyService{}
 	service.debugModeEnabled.Store(true)
-	proxyCtx := &ProxyContext{}
+	proxyCtx := &ProxyContext{DebugMode: true}
 	attempt := &AttemptRecord{}
 	forwardResult := &StreamForwardResult{
 		ResponseBody: "data: {\"part\":1}\n\n: keepalive\n\n",
@@ -319,21 +319,6 @@ func TestForwardStreamResponseTimesOutBeforeCommit(t *testing.T) {
 	}
 	if c.Writer.Written() {
 		t.Fatal("idle timeout before first payload must remain retryable")
-	}
-}
-
-func TestStreamSniffReadUsesIdleTimeout(t *testing.T) {
-	service := &ProxyService{}
-	service.updateStreamIdleTimeout(10 * time.Millisecond)
-	upstreamResp := &http.Response{
-		StatusCode: http.StatusOK,
-		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
-		Body:       newBlockingReadCloser(),
-	}
-
-	_, _, err := service.readStreamSniffPayload(upstreamResp, 1, "trace")
-	if !errors.Is(err, ErrUpstreamStreamIdle) {
-		t.Fatalf("error = %v, want ErrUpstreamStreamIdle", err)
 	}
 }
 

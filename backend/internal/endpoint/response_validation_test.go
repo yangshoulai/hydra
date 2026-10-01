@@ -13,13 +13,6 @@ func TestResponsesEndpointAllowsQueuedBackgroundResponse(t *testing.T) {
 	}
 }
 
-func TestGeminiEndpointAllowsSafetyFeedbackWithoutCandidates(t *testing.T) {
-	valid, message := (&GeminiEndpoint{}).ValidateResponse(200, []byte(`{"promptFeedback":{"blockReason":"SAFETY"}}`))
-	if !valid {
-		t.Fatalf("safety feedback response rejected: %s", message)
-	}
-}
-
 func TestImagesEditEndpointReturnsUnsupportedContentTypeError(t *testing.T) {
 	request, err := http.NewRequest(http.MethodPost, "https://upstream.example/v1/images/edits", strings.NewReader(`{"model":"public"}`))
 	if err != nil {

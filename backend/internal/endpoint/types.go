@@ -7,5 +7,4 @@ const (
 	TypeOpenAIImagesGenerations = "OpenAIImagesGenerations"
 	TypeOpenAIImagesEdits       = "OpenAIImagesEdits"
 	TypeAnthropicMessages       = "AnthropicMessages"
-	TypeGemini                  = "Gemini"
 )

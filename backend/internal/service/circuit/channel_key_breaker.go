@@ -33,15 +33,17 @@ type ChannelKeyBreaker struct {
 }
 
 // RecordSuccess 记录成功请求
-func (kb *ChannelKeyBreaker) RecordSuccess() {
+func (kb *ChannelKeyBreaker) RecordSuccess() KeyState {
 	kb.mu.Lock()
 	defer kb.mu.Unlock()
 
+	oldState := kb.state
 	kb.lastSuccess = time.Now()
 	kb.failureCount = 0
 	kb.probeInFlight = false
 
 	kb.state = KeyStateActive
+	return oldState
 }
 
 // RecordHardFailure 记录硬故障，返回状态变更快照。

@@ -49,10 +49,9 @@
           <div class="metric-card__content">
             <div class="metric-card__label">成功率</div>
             <div class="metric-card__value">
-              <n-number-animation :from="0" :to="metrics?.success_rate || 0" :precision="1" :active="true" />
-              <span class="metric-card__unit">%</span>
+              <template v-if="completedRequests"><n-number-animation :from="0" :to="metrics?.success_rate || 0" :precision="1" :active="true" /><span class="metric-card__unit">%</span></template><span v-else>—</span>
             </div>
-            <div class="metric-card__subtext">失败率 {{ (100 - (metrics?.success_rate || 0)).toFixed(1) }}%</div>
+            <div class="metric-card__subtext">{{ completedRequests ? `已结束 ${completedRequests} 次 · 失败率 ${(100 - (metrics?.success_rate || 0)).toFixed(1)}%` : '暂无已结束请求' }}</div>
           </div>
         </div>
 
@@ -63,7 +62,7 @@
           <div class="metric-card__content">
             <div class="metric-card__label">近 24h 请求量</div>
             <div class="metric-card__value">{{ formatCompactNumber(metrics?.total_requests || 0) }}</div>
-            <div class="metric-card__subtext">模型总请求 {{ formatCompactNumber(metrics?.model_stats?.total_requests || 0) }}</div>
+            <div class="metric-card__subtext">处理中 {{ metrics?.today_success_rate?.pending_requests || 0 }} · 取消 {{ metrics?.today_success_rate?.cancelled_requests || 0 }} · 中断 {{ metrics?.today_success_rate?.interrupted_requests || 0 }}</div>
           </div>
         </div>
 
@@ -78,6 +77,7 @@
               <span v-if="resolvedUnhealthyKeys > 0" class="metric-card__trend--down">
                 异常密钥 {{ resolvedUnhealthyKeys }}
               </span>
+              <span v-else-if="resolvedTotalKeys === 0">未配置密钥</span>
               <span v-else class="metric-card__trend--up">全部健康</span>
             </div>
           </div>
@@ -137,6 +137,8 @@
         </div>
       </section>
 
+      <ModelUsageChart />
+ <GatewayPerformance />
       <section class="panel-card">
         <header class="panel-card__header">
           <h3 class="panel-card__title">QPS 趋势</h3>
@@ -263,8 +265,11 @@ import { getErrorMessage } from '@/utils/error'
 import { formatCompactNumber } from '@/utils/number'
 import { useEventStream } from '@/composables/useEventStream'
 import QpsChart from '@/components/QpsChart.vue'
+import ModelUsageChart from '@/components/ModelUsageChart.vue'
+import GatewayPerformance from '@/components/GatewayPerformance.vue'
 
 const metrics = ref<DashboardMetrics | null>(null)
+const completedRequests = computed(() => (metrics.value?.today_success_rate?.success_requests || 0) + (metrics.value?.today_success_rate?.failed_requests || 0))
 const circuits = ref<CircuitSnapshot[]>([])
 const isLoading = ref(false)
 const fallbackError = ref<Error | null>(null)

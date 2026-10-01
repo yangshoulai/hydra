@@ -41,7 +41,7 @@ func RegisterRoutes(
 	modelHandler := NewModelHandler(modelService, logger)
 	providerHandler := NewProviderHandler(providerService, logger)
 	endpointHandler := NewEndpointHandler()
-	requestLogHandler := NewRequestLogHandler(repos.RequestLogRepo, logger)
+	requestLogHandler := NewRequestLogHandler(repos.RequestLogRepo, logger, services.ProxyService.AttemptLogStore())
 
 	// 注册路由
 	adminAPI := router.Group("/admin/api")
@@ -77,6 +77,7 @@ func RegisterRoutes(
 			modelHandler.RegisterRoutes(protected)
 			providerHandler.RegisterRoutes(protected)
 			requestLogHandler.RegisterRoutes(protected)
+			NewSystemToolsHandler(components).RegisterRoutes(protected)
 		}
 	}
 	logger.Info("管理后台路由注册成功", slog.String("prefix", "/admin/api"))

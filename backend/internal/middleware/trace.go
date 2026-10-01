@@ -18,13 +18,8 @@ const (
 // TraceID 为每个请求注入唯一 TraceID。
 func TraceID() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		// 尝试从请求头获取 TraceID
-		traceID := c.GetHeader(TraceIDHeader)
-
-		// 如果请求头中没有，生成新的 UUID
-		if traceID == "" {
-			traceID = uuid.New().String()
-		}
+		// 日志主键和文件名都依赖 Trace ID；由服务端生成，避免客户端复用造成冲突。
+		traceID := uuid.New().String()
 
 		// 存储到 Gin Context 中
 		c.Set(TraceIDKey, traceID)

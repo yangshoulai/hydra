@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/yangshoulai/hydra/internal/models"
@@ -54,6 +56,8 @@ type runtimeConfig struct {
 // 当前仅实现 Telegram，但配置结构按 channel + events + channel-specific config
 // 拆分，后续接入其它渠道时只需要扩展发送器，不需要重做触发点。
 type Service struct {
+	dedupMu        sync.Mutex
+	dedup          map[string]dedupEvent
 	logger         *slog.Logger
 	settingService *config.SettingService
 	client         *http.Client
@@ -63,9 +67,11 @@ type Service struct {
 func NewService(logger *slog.Logger, settingService *config.SettingService) *Service {
 	return &Service{
 		logger:         logger,
+		dedup:          make(map[string]dedupEvent),
 		settingService: settingService,
 		client: &http.Client{
-			Timeout: defaultSendTimeout,
+			Timeout:       defaultSendTimeout,
+			CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}
 }
@@ -94,14 +100,25 @@ func (s *Service) Notify(ctx context.Context, event Event) error {
 		return nil
 	}
 
+	ctx = s.settingService.Snapshot(ctx)
 	cfg := s.loadConfig(ctx)
 	if !cfg.shouldSend(event.Type) {
 		return nil
 	}
 
+	key, send := s.acceptCircuitEvent(&event)
+	if !send {
+		return nil
+	}
 	switch cfg.Channel {
 	case models.NotificationChannelTelegram:
-		return s.sendTelegram(ctx, cfg.Telegram, formatMessage(event))
+		err := s.sendTelegram(ctx, cfg.Telegram, formatMessage(event))
+		if err != nil && key != "" {
+			s.dedupMu.Lock()
+			delete(s.dedup, key)
+			s.dedupMu.Unlock()
+		}
+		return err
 	default:
 		return nil
 	}
@@ -208,6 +225,10 @@ func (s *Service) sendTelegram(ctx context.Context, cfg telegramConfig, text str
 
 	resp, err := s.client.Do(req)
 	if err != nil {
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err
+		}
 		return fmt.Errorf("调用 Telegram API 失败: %w", err)
 	}
 	defer resp.Body.Close()
@@ -345,4 +366,57 @@ func hasOddTrailingBackslashes(value string) bool {
 		count++
 	}
 	return count%2 == 1
+}
+
+type dedupEvent struct {
+	touched    time.Time
+	suppressed int
+	recovery   bool
+}
+
+func (s *Service) acceptCircuitEvent(event *Event) (string, bool) {
+	if event.Type != models.NotificationEventCircuitBreaker {
+		return "", true
+	}
+	key := ""
+	for _, field := range event.Fields {
+		if field.Name == "对象" {
+			key = field.Value
+			break
+		}
+	}
+	if key == "" {
+		return "", true
+	}
+	recovery := strings.Contains(event.Title, "恢复")
+	s.dedupMu.Lock()
+	defer s.dedupMu.Unlock()
+	if s.dedup == nil {
+		s.dedup = make(map[string]dedupEvent)
+	}
+	now := time.Now()
+	old, exists := s.dedup[key]
+	if exists && old.recovery == recovery && now.Sub(old.touched) < 5*time.Minute {
+		old.suppressed++
+		s.dedup[key] = old
+		return key, false
+	}
+	if exists && old.suppressed > 0 {
+		event.Fields = append(event.Fields, Field{Name: "合并通知", Value: fmt.Sprintf("此前合并 %d 次重复事件", old.suppressed)})
+	}
+	if len(s.dedup) >= 4096 {
+		for k, v := range s.dedup {
+			if now.Sub(v.touched) > 5*time.Minute {
+				delete(s.dedup, k)
+			}
+		}
+		if len(s.dedup) >= 4096 {
+			for k := range s.dedup {
+				delete(s.dedup, k)
+				break
+			}
+		}
+	}
+	s.dedup[key] = dedupEvent{touched: now, recovery: recovery}
+	return key, true
 }

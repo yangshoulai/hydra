@@ -3,7 +3,7 @@
     <n-alert v-if="listError" type="error" :bordered="false">
       <n-space align="center" justify="space-between" style="width: 100%">
         <span>{{ listError }}</span>
-        <n-button text type="error" @click="loadLogs">重试</n-button>
+        <n-button text type="error" @click="loadLogs()">重试</n-button>
       </n-space>
     </n-alert>
 
@@ -11,10 +11,11 @@
       <header class="panel-card__header table-toolbar">
         <div class="table-toolbar__title">
           <h3 class="panel-card__title">请求日志</h3>
-          <span class="panel-card__subtitle">记录每一次代理请求；开启调试模式后会保留请求/响应明细</span>
+          <span class="panel-card__subtitle">记录每一次代理请求；调试报文可在请求详情中下载</span>
         </div>
         <div class="table-toolbar__actions">
-          <n-button size="small" @click="handleReset">重置</n-button>
+          <n-switch v-model:value="autoRefresh" size="small" aria-label="自动刷新日志" /><span class="selection-summary">自动刷新</span>
+ <n-button size="small" @click="handleReset">重置</n-button>
           <n-button size="small" type="primary" @click="handleSearch">刷新</n-button>
         </div>
       </header>
@@ -70,6 +71,11 @@
               :loading="loadingChannels"
               @update:value="handleSearch"
           />
+          <n-select v-model:value="filters.reasoningEffort" size="small" clearable tag filterable placeholder="思考程度" class="table-filter-select" :options="['none','minimal','low','medium','high','xhigh','max'].map(value=>({label:value,value}))" @update:value="handleSearch" />
+          <n-select v-model:value="filters.accessTokenID" size="small" clearable filterable placeholder="访问令牌" class="table-filter-select" :options="tokenOptions" @update:value="handleSearch" />
+          <n-select v-model:value="filters.isStream" size="small" clearable placeholder="响应类型" class="table-filter-select" :options="[{label:'流式',value:'true'},{label:'非流式',value:'false'}]" @update:value="handleSearch" />
+          <n-select v-model:value="filters.failureStage" size="small" clearable placeholder="失败阶段" class="table-filter-select" :options="[{label:'客户端取消',value:'client_cancelled'},{label:'总预算超时',value:'request_total_budget'},{label:'流式转发',value:'stream_forward'},{label:'响应读取',value:'non_stream_read'},{label:'路由失败',value:'route'}]" @update:value="handleSearch" />
+          <n-input-number v-model:value="filters.minDurationMS" size="small" :min="0" clearable placeholder="最小耗时（ms）" class="table-filter-input" @update:value="handleSearch" />
           <n-input
               v-model:value="filters.traceID"
               class="table-filter-input"
@@ -147,8 +153,8 @@
 </template>
 
 <script setup lang="ts">
-import {computed, h, onMounted, reactive, ref} from 'vue'
-import {type DataTableColumns, NAlert, NButton, NDataTable, NDatePicker, NIcon, NInput, NPagination, NSelect, NSpace, NTag, NTooltip,} from 'naive-ui'
+import {computed, h, onMounted, onUnmounted, watch, reactive, ref} from 'vue'
+import {type DataTableColumns, NAlert, NButton, NDataTable, NDatePicker, NIcon, NInput, NPagination, NSelect, NSwitch, NInputNumber, NSpace, NTag, NTooltip,} from 'naive-ui'
 import {SearchOutline} from '@vicons/ionicons5'
 import {type RequestLog, type RequestLogListParams, requestLogService} from '@/services/requestLogService'
 import {modelApi} from '@/services/modelService'
@@ -157,7 +163,13 @@ import RequestLogDetailDrawer from '@/components/RequestLogDetailDrawer.vue'
 import {COL_WIDTH} from '@/constants/tableColumns'
 import {getErrorMessage, toastApiError} from '@/utils/error'
 import { feedback } from '@/services/feedback'
+import { tokensService } from '@/services/tokensService'
+import { useRoute, useRouter } from 'vue-router'
 
+const route = useRoute(), router = useRouter()
+const autoRefresh = ref(true)
+let refreshInterval: ReturnType<typeof setInterval> | undefined
+let listSequence = 0
 const isLoading = ref(false)
 const listError = ref('')
 const logs = ref<RequestLog[]>([])
@@ -168,6 +180,7 @@ const detailDrawerShow = ref(false)
 const selectedTraceID = ref('')
 
 const statusOptions = [
+  {label: '处理中', value: 'pending'},
   {label: '成功', value: 'success'},
   {label: '失败', value: 'failed'},
 ]
@@ -177,13 +190,19 @@ const retryOptions = [
 ]
 
 const modelOptions = ref<Array<{ label: string; value: string }>>([])
+const tokenOptions = ref<Array<{label:string;value:number}>>([])
 const channelOptions = ref<Array<{ label: string; value: number }>>([])
 const loadingModels = ref(false)
 const loadingChannels = ref(false)
 
 interface FilterState {
+  reasoningEffort: string | null
+  isStream: 'true' | 'false' | null
+  failureStage: string | null
+  minDurationMS: number | null
+  accessTokenID: number | null
   range: [number, number] | null
-  status: 'success' | 'failed' | null
+  status: 'success' | 'failed' | 'pending' | null
   hasRetry: 'true' | 'false' | null
   model: string | null
   channelID: number | null
@@ -192,7 +211,8 @@ interface FilterState {
 }
 
 const filters = reactive<FilterState>({
-  range: null,
+  reasoningEffort:null,isStream:null,failureStage:null,minDurationMS:null,accessTokenID:null,
+ range: null,
   status: null,
   hasRetry: null,
   model: null,
@@ -236,6 +256,12 @@ function formatDuration(ms: number): string {
 }
 
 function renderStatusResult(row: RequestLog) {
+  if (row.processing_status === 'pending') {
+    return h(NTag, { type: 'info', bordered: false, size: 'small' }, { default: () => '处理中' })
+  }
+  if (row.processing_status === 'interrupted') {
+    return h(NTag, { type: 'warning', bordered: false, size: 'small' }, { default: () => '已中断' })
+  }
   const type = row.success ? 'success' : row.status_code === 499 ? 'warning' : 'error'
   const code = row.status_code || (row.success ? 200 : '—')
   const label = row.success ? '成功' : row.status_code === 499 ? '客户端取消' : '失败'
@@ -272,28 +298,12 @@ function renderTraceID(row: RequestLog) {
   )
 }
 
-function renderErrorIndicator(row: RequestLog) {
-  if (row.success || !row.error_message) {
-    return ''
-  }
-  const preview = row.error_message.length > 60
-      ? row.error_message.slice(0, 60) + '…'
-      : row.error_message
-  return h(
-      NTooltip,
-      {style: {maxWidth: '400px'}},
-      {
-        trigger: () => h('span', {class: 'error-cell'}, preview),
-        default: () => row.error_message,
-      },
-  )
-}
-
 const columns = computed<DataTableColumns<RequestLog>>(() => [
   {
     type: 'selection',
     width: 44,
     fixed: 'left',
+    disabled: (row:RequestLog) => row.processing_status === 'pending',
   },
   {title: 'Trace', key: 'trace_id', width: 110, fixed: 'left', render: renderTraceID},
   {
@@ -306,11 +316,19 @@ const columns = computed<DataTableColumns<RequestLog>>(() => [
   },
   {title: '模型', key: 'model', width: COL_WIDTH.model, fixed: 'left', ellipsis: {tooltip: true}},
   {
+    title: '思考程度',
+    key: 'reasoning_effort',
+    width: 110,
+    align: 'center',
+    ellipsis: {tooltip: true},
+    render: (row) => row.reasoning_effort || '—',
+  },
+  {
     title: '渠道',
     key: 'final_channel_name',
     width: COL_WIDTH.channel,
     ellipsis: {tooltip: true},
-    render: (row) => row.final_channel_name ? `${row.final_channel_name} · ${row.final_channel_model}` : '—',
+    render: (row) => row.final_channel_name || '—',
   },
   {title: '流式', key: 'is_stream', width: COL_WIDTH.stream, align: 'center', render: renderStreamType},
   {title: '状态', key: 'status_code', width: 130, render: renderStatusResult, align: 'center'},
@@ -335,7 +353,7 @@ const columns = computed<DataTableColumns<RequestLog>>(() => [
     title: 'Tokens',
     key: 'tokens',
     width: COL_WIDTH.tokens,
-    render: (row) => `${row.prompt_tokens.toLocaleString('en-US')} / ${row.completion_tokens.toLocaleString('en-US')}`,
+    render: (row) => row.usage ? `${row.usage.input_tokens?.toLocaleString('en-US') ?? '—'} / ${row.usage.output_tokens?.toLocaleString('en-US') ?? '—'}` : `${row.prompt_tokens.toLocaleString('en-US')} / ${row.completion_tokens.toLocaleString('en-US')}`,
     align: 'right',
   },
   {
@@ -344,12 +362,6 @@ const columns = computed<DataTableColumns<RequestLog>>(() => [
     width: 140,
     ellipsis: {tooltip: true},
     render: (row) => row.client_ip || '—',
-  },
-  {
-    title: '错误',
-    key: 'error_message',
-    ellipsis: {tooltip: true},
-    render: renderErrorIndicator,
   },
 ])
 
@@ -382,6 +394,11 @@ function buildQuery(): RequestLogListParams {
     q.start_at_ms = filters.range[0]
     q.end_at_ms = filters.range[1]
   }
+  if(filters.reasoningEffort)q.reasoning_effort=filters.reasoningEffort
+  if(filters.isStream)q.is_stream=filters.isStream==='true'
+  if(filters.failureStage)q.failure_stage=filters.failureStage
+  if(filters.minDurationMS)q.min_duration_ms=filters.minDurationMS
+  if(filters.accessTokenID)q.access_token_id=filters.accessTokenID
   if (filters.status) q.status = filters.status
   if (filters.hasRetry) q.has_retry = filters.hasRetry
   if (filters.model) q.model = filters.model
@@ -391,18 +408,20 @@ function buildQuery(): RequestLogListParams {
   return q
 }
 
-async function loadLogs() {
-  isLoading.value = true
+async function loadLogs(silent = false) {
+  const sequence = ++listSequence
+  if(!silent)isLoading.value = true
   listError.value = ''
   try {
     const res = await requestLogService.list(buildQuery())
-    logs.value = res.items
+    if(sequence !== listSequence)return
+ logs.value = res.items
     pagination.total = res.total
     checkedRowKeys.value = checkedRowKeys.value.filter((id) => res.items.some((item) => item.id === id))
   } catch (err) {
-    listError.value = getErrorMessage(err, '加载请求日志失败')
+    if(sequence===listSequence)listError.value = getErrorMessage(err, '加载请求日志失败')
   } finally {
-    isLoading.value = false
+    if(sequence===listSequence)isLoading.value = false
   }
 }
 
@@ -410,10 +429,12 @@ async function loadFilterOptions() {
   loadingModels.value = true
   loadingChannels.value = true
   try {
-    const [modelsRes, channelsRes] = await Promise.all([
+    const [modelsRes, channelsRes, tokensRes] = await Promise.all([
       modelApi.list({page: 1, page_size: 1000}).catch(() => null),
       channelApi.list({page: 1, page_size: 1000}).catch(() => null),
+ tokensService.list({page:1,page_size:1000}).catch(()=>null),
     ])
+if(tokensRes)tokenOptions.value=tokensRes.items.map(token=>({label:token.name,value:token.id}))
     if (modelsRes && Array.isArray(modelsRes.items)) {
       modelOptions.value = modelsRes.items.map((m) => ({
         label: m.name,
@@ -433,8 +454,9 @@ async function loadFilterOptions() {
 }
 
 function handleSearch() {
-  pagination.page = 1
-  loadLogs()
+  pagination.page=1
+  const query=Object.fromEntries(Object.entries(buildQuery()).filter(([,value])=>value!==undefined).map(([key,value])=>[key,String(value)]))
+  if(JSON.stringify(route.query)===JSON.stringify(query))void loadLogs();else void router.replace({query})
 }
 
 function handleReset() {
@@ -445,8 +467,9 @@ function handleReset() {
   filters.channelID = null
   filters.traceID = ''
   filters.clientIP = ''
+ filters.reasoningEffort=null;filters.isStream=null;filters.failureStage=null;filters.minDurationMS=null;filters.accessTokenID=null
   pagination.page = 1
-  loadLogs()
+ handleSearch()
 }
 
 async function handleDeleteSelected() {
@@ -487,10 +510,23 @@ async function handleDeleteSelected() {
   })
 }
 
-onMounted(() => {
-  loadFilterOptions()
-  loadLogs()
-})
+function applyURLFilters() {
+ const q=route.query
+ const str=(key:string)=>typeof q[key]==='string'?q[key] as string:''
+ const num=(key:string)=>{const n=Number(str(key));return Number.isFinite(n)&&n>0?n:null}
+ const start=num('start_at_ms'),end=num('end_at_ms');filters.range=start&&end?[start,end]:null
+ filters.model=str('model')||null;filters.channelID=num('channel_id');filters.accessTokenID=num('access_token_id')
+ filters.traceID=str('trace_id');filters.clientIP=str('client_ip');filters.reasoningEffort=str('reasoning_effort')||null
+ filters.failureStage=str('failure_stage')||null;filters.minDurationMS=num('min_duration_ms')
+ filters.status=['success','failed','pending'].includes(str('status'))?str('status') as FilterState['status']:null
+ filters.hasRetry=['true','false'].includes(str('has_retry'))?str('has_retry') as FilterState['hasRetry']:null
+ filters.isStream=['true','false'].includes(str('is_stream'))?str('is_stream') as FilterState['isStream']:null
+ pagination.page=Math.floor(num('page')||1)
+ void loadLogs()
+}
+watch(()=>route.query,applyURLFilters,{immediate:true})
+onMounted(()=>{void loadFilterOptions();refreshInterval=setInterval(()=>{if(autoRefresh.value&&!document.hidden&&!isLoading.value&&!deleting.value)void loadLogs(true)},3000)})
+onUnmounted(()=>{++listSequence;if(refreshInterval)clearInterval(refreshInterval)})
 </script>
 
 <style scoped>
@@ -501,25 +537,28 @@ onMounted(() => {
   color: var(--n-text-color-3, #888);
 }
 
-.error-cell {
-  color: var(--n-color-error, #d03050);
-}
-
 .table-inline-search {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 8px;
   margin-bottom: 12px;
   align-items: center;
+  overflow-x: auto;
+  padding-bottom: 4px;
 }
 
 .table-filter-input {
-  width: 180px;
+  width: 150px;
+  flex: 0 0 auto;
 }
 
 .table-filter-select {
-  width: 150px;
+  width: 128px;
+  flex: 0 0 auto;
 }
+
+.table-inline-search > .n-date-picker { flex: 0 0 260px; }
+.table-inline-search > .n-button { flex: 0 0 auto; }
 
 .selection-summary {
   font-size: 12px;

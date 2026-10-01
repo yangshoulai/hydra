@@ -1,7 +1,9 @@
 package proxy
 
 import (
+	"io"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -33,5 +35,24 @@ func TestClassifyHTTPErrorWithBodyDistinguishesAuthAndQuota(t *testing.T) {
 	)
 	if failureType != FailureTypeSoft || failureScope != FailureScopeKey {
 		t.Fatalf("unknown 403 should default to soft/key, got %s/%s", failureType, failureScope)
+	}
+}
+
+func TestClassifyResponseErrorPreservesFullBodyForDebugLog(t *testing.T) {
+	body := `{"error":"invalid key"}` + strings.Repeat("x", 128*1024)
+	resp := &http.Response{
+		StatusCode: http.StatusUnauthorized,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(body)),
+	}
+	service := &ProxyService{failureClassifier: NewFailureClassifier()}
+	service.classifyResponseErrorWithBody(resp, nil)
+	defer resp.Body.Close()
+	got, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != body {
+		t.Fatalf("分类后响应体长度为 %d，期望 %d", len(got), len(body))
 	}
 }

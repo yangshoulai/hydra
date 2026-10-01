@@ -69,6 +69,10 @@ type requestSummary struct {
 
 func buildRequestSummary(c *gin.Context, proxyCtx *ProxyContext, err error) requestSummary {
 	clientCancelled := proxyCtx.LastFailureStage == stageClientCancelled
+	writtenStatus := c.Writer.Status()
+	if clientCancelled && !c.Writer.Written() {
+		writtenStatus = 0
+	}
 
 	routeAttempts := proxyCtx.RouteAttempts
 	if routeAttempts < proxyCtx.AttemptCount {
@@ -86,7 +90,7 @@ func buildRequestSummary(c *gin.Context, proxyCtx *ProxyContext, err error) requ
 
 	s := requestSummary{
 		traceID:         normalizeProxyTraceID(proxyCtx.TraceID),
-		statusCode:      resolveFinalStatusCode(c.Writer.Status(), err, clientCancelled, proxyCtx.ResponseStatusLocked),
+		statusCode:      resolveFinalStatusCode(writtenStatus, err, clientCancelled, proxyCtx.ResponseStatusLocked),
 		clientCancelled: clientCancelled,
 		duration:        time.Since(proxyCtx.StartTime),
 		routeAttempts:   routeAttempts,
@@ -269,7 +273,7 @@ func (ps *ProxyService) logFinalRequestResult(c *gin.Context, proxyCtx *ProxyCon
 }
 
 // persistRequestLog 把本次请求投递到 RequestLogRecorder（异步落表）
-// 主表与上游尝试基础信息始终写；客户端/上游请求响应报文与头仅在调试模式开启时写。
+// 主表及请求和响应头始终写；正文仅在调试模式下写入文件。
 func (ps *ProxyService) persistRequestLog(c *gin.Context, proxyCtx *ProxyContext, retErr error, summary requestSummary) {
 	if ps.requestLogRecorder == nil {
 		return
@@ -278,9 +282,24 @@ func (ps *ProxyService) persistRequestLog(c *gin.Context, proxyCtx *ProxyContext
 		return
 	}
 
+	if proxyCtx.Usage == nil {
+		if attempt := proxyCtx.CurrentAttempt(); attempt != nil {
+			proxyCtx.Usage = attempt.Usage
+		}
+		if proxyCtx.Usage == nil {
+			protocol := ""
+			if proxyCtx.Endpoint != nil {
+				protocol = proxyCtx.Endpoint.GetType()
+			}
+			proxyCtx.Usage = endpoint.ParseUsage(protocol, "", false)
+		}
+	}
 	log := &models.RequestLog{
-		CreatedAt:          time.Now(),
-		TraceID:            normalizeProxyTraceID(proxyCtx.TraceID),
+		CreatedAt:        proxyCtx.StartTime,
+		TraceID:          normalizeProxyTraceID(proxyCtx.TraceID),
+		ProcessingStatus: "completed",
+		SessionHash:      proxyCtx.SessionHash, SessionSource: proxyCtx.SessionSource, SessionStatus: proxyCtx.SessionStatus, SessionReason: proxyCtx.SessionReason,
+		ReasoningEffort:    proxyCtx.ReasoningEffort,
 		ClientIP:           c.ClientIP(),
 		AccessTokenID:      getAccessTokenIDFromContext(c),
 		AccessTokenName:    getAccessTokenNameFromContext(c),
@@ -290,7 +309,8 @@ func (ps *ProxyService) persistRequestLog(c *gin.Context, proxyCtx *ProxyContext
 		Model:              proxyCtx.Model,
 		IsStream:           proxyCtx.IsStreamRequest,
 		StatusCode:         summary.statusCode,
-		Success:            retErr == nil && !summary.clientCancelled,
+		Success:            retErr == nil && !summary.clientCancelled && summary.statusCode < http.StatusBadRequest,
+		FirstContentMS:     proxyCtx.FirstContentMS,
 		DurationMS:         summary.duration.Milliseconds(),
 		RouteAttempts:      summary.routeAttempts,
 		RetryCount:         summary.retryCount,
@@ -299,6 +319,7 @@ func (ps *ProxyService) persistRequestLog(c *gin.Context, proxyCtx *ProxyContext
 		FinalKeyID:         summary.keyID,
 		FinalModelConfigID: summary.modelConfigID,
 		FinalChannelModel:  summary.channelModel,
+		Usage:              proxyCtx.Usage,
 		PromptTokens:       proxyCtx.PromptTokens,
 		CompletionTokens:   proxyCtx.CompletionTokens,
 		FailureType:        string(proxyCtx.LastFailureType),
@@ -316,29 +337,28 @@ func (ps *ProxyService) persistRequestLog(c *gin.Context, proxyCtx *ProxyContext
 		log.FailureScope = ""
 	}
 
-	debugMode := ps.isDebugModeEnabled()
 	event := RequestLogEvent{
 		Log:      log,
-		Attempts: buildRequestLogAttempts(log, proxyCtx.Attempts, debugMode),
+		Attempts: buildRequestLogAttempts(log, proxyCtx.Attempts),
+		Update:   proxyCtx.PendingLogCreated,
 	}
 
-	if debugMode {
-		event.Detail = &models.RequestLogDetail{
-			TraceID:             log.TraceID,
-			CreatedAt:           log.CreatedAt,
-			RequestHeadersJSON:  marshalHeaders(sanitizeHeaders(proxyCtx.RequestHeaders)),
-			RequestBody:         requestBodyForDebugLog(proxyCtx.RequestBody, proxyCtx.RequestHeaders, log.EndpointType),
-			RequestBodySize:     int64(len(proxyCtx.RequestBody)),
-			ResponseHeadersJSON: marshalHeaders(sanitizeHeaders(c.Writer.Header())),
-			ResponseBody:        string(proxyCtx.ResponseBody),
-			ResponseBodySize:    int64(len(proxyCtx.ResponseBody)),
-		}
+	event.Detail = &models.RequestLogDetail{
+		TraceID:             log.TraceID,
+		CreatedAt:           log.CreatedAt,
+		RequestHeadersJSON:  marshalHeaders(sanitizeHeaders(proxyCtx.RequestHeaders)),
+		RequestBodySize:     int64(len(proxyCtx.RequestBody)),
+		ResponseHeadersJSON: marshalHeaders(sanitizeHeaders(c.Writer.Header())),
+		ResponseBodySize:    max(0, int64(c.Writer.Size())),
+	}
+	if proxyCtx.DebugMode {
+		ps.writeRequestFiles(c, proxyCtx, log, event.Detail)
 	}
 
 	ps.requestLogRecorder.Record(event)
 }
 
-func buildRequestLogAttempts(log *models.RequestLog, attempts []*AttemptRecord, includePayload bool) []*models.RequestLogAttempt {
+func buildRequestLogAttempts(log *models.RequestLog, attempts []*AttemptRecord) []*models.RequestLogAttempt {
 	if log == nil || len(attempts) == 0 {
 		return nil
 	}
@@ -348,33 +368,30 @@ func buildRequestLogAttempts(log *models.RequestLog, attempts []*AttemptRecord, 
 			continue
 		}
 		item := &models.RequestLogAttempt{
-			CreatedAt:          log.CreatedAt,
-			TraceID:            log.TraceID,
-			AttemptNum:         a.AttemptNum,
-			ChannelID:          a.ChannelID,
-			ChannelName:        a.ChannelName,
-			ModelConfigID:      a.ModelConfigID,
-			Model:              a.Model,
-			ChannelModel:       a.ChannelModel,
-			KeyID:              a.KeyID,
-			KeyName:            a.KeyName,
-			KeyMasked:          a.KeyMasked,
-			UpstreamURL:        a.UpstreamURL,
-			DurationMS:         a.DurationMS,
-			UpstreamStatusCode: a.UpstreamStatusCode,
-			Success:            a.Success,
-			FailureType:        failureTypeString(a.FailureType),
-			FailureScope:       failureScopeString(a.FailureScope),
-			FailureStage:       a.FailureStage,
-			ErrorMessage:       a.ErrorMessage,
-		}
-		if includePayload {
-			item.UpstreamRequestHeadersJSON = marshalHeaders(sanitizeHeaders(a.UpstreamRequestHeaders))
-			item.UpstreamRequestBody = requestBodyForDebugLog(a.UpstreamRequestBody, a.UpstreamRequestHeaders, log.EndpointType)
-			item.UpstreamRequestBodySize = int64(len(a.UpstreamRequestBody))
-			item.UpstreamResponseHeadersJSON = marshalHeaders(sanitizeHeaders(a.UpstreamResponseHeaders))
-			item.UpstreamResponseBody = string(a.UpstreamResponseBody)
-			item.UpstreamResponseBodySize = int64(len(a.UpstreamResponseBody))
+			CreatedAt:                   log.CreatedAt,
+			TraceID:                     log.TraceID,
+			Usage:                       a.Usage,
+			AttemptNum:                  a.AttemptNum,
+			ChannelID:                   a.ChannelID,
+			ChannelName:                 a.ChannelName,
+			ModelConfigID:               a.ModelConfigID,
+			Model:                       a.Model,
+			ChannelModel:                a.ChannelModel,
+			KeyID:                       a.KeyID,
+			KeyName:                     a.KeyName,
+			KeyMasked:                   a.KeyMasked,
+			UpstreamURL:                 a.UpstreamURL,
+			DurationMS:                  a.DurationMS,
+			UpstreamStatusCode:          a.UpstreamStatusCode,
+			Success:                     a.Success,
+			FailureType:                 failureTypeString(a.FailureType),
+			FailureScope:                failureScopeString(a.FailureScope),
+			FailureStage:                a.FailureStage,
+			ErrorMessage:                a.ErrorMessage,
+			UpstreamRequestHeadersJSON:  marshalHeaders(sanitizeHeaders(a.UpstreamRequestHeaders)),
+			UpstreamResponseHeadersJSON: marshalHeaders(sanitizeHeaders(a.UpstreamResponseHeaders)),
+			UpstreamRequestBodySize:     a.UpstreamRequestBodySize,
+			UpstreamResponseBodySize:    a.UpstreamResponseBodySize,
 		}
 		result = append(result, item)
 	}

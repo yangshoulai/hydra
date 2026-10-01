@@ -54,13 +54,15 @@ func (h *SettingsHandler) GetAllSettings(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"data": settingsMap,
+		"data":        settingsMap,
+		"application": h.settingService.ApplicationStatus(),
 	})
 }
 
 // UpdateSettingsRequest 批量更新系统设置请求
 type UpdateSettingsRequest struct {
-	Settings map[string]string `json:"settings" binding:"required"`
+	Settings         map[string]string `json:"settings" binding:"required"`
+	ExpectedSettings map[string]string `json:"expected_settings"`
 }
 
 // UpdateSettings 批量更新系统设置
@@ -94,27 +96,15 @@ func (h *SettingsHandler) UpdateSettings(c *gin.Context) {
 		}
 	}
 
-	// 批量更新设置
-	for key, value := range req.Settings {
-		if err := h.settingService.Set(c.Request.Context(), key, value); err != nil {
-			var validationErr *config.SettingValidationError
-			if errors.As(err, &validationErr) {
-				c.JSON(http.StatusBadRequest, gin.H{
-					"error":   "Invalid setting value",
-					"message": validationErr.Error(),
-				})
-				return
-			}
-			h.logger.Error("更新系统配置异常",
-				slog.String("key", key),
-				slog.String("error", err.Error()),
-			)
-			c.JSON(http.StatusInternalServerError, gin.H{
-				"error":   "Failed to update settings",
-				"message": err.Error(),
-			})
-			return
+	if err := h.settingService.SetManyWithExpected(c.Request.Context(), req.Settings, req.ExpectedSettings); err != nil {
+		var validationErr *config.SettingValidationError
+		var conflictErr *config.SettingConflictError
+		status := http.StatusInternalServerError
+		if errors.As(err, &validationErr) || errors.As(err, &conflictErr) {
+			status = http.StatusBadRequest
 		}
+		c.JSON(status, gin.H{"error": "配置保存失败", "message": err.Error()})
+		return
 	}
 
 	h.logger.Info("系统配置已更新",
@@ -122,7 +112,8 @@ func (h *SettingsHandler) UpdateSettings(c *gin.Context) {
 	)
 
 	c.JSON(http.StatusOK, gin.H{
-		"message": "Settings updated successfully",
+		"message":     "Settings updated successfully",
+		"application": h.settingService.ApplicationStatus(),
 	})
 }
 
@@ -228,7 +219,8 @@ func (h *SettingsHandler) UpdateSetting(c *gin.Context) {
 	)
 
 	c.JSON(http.StatusOK, gin.H{
-		"message": "Setting updated successfully",
+		"message":     "Setting updated successfully",
+		"application": h.settingService.ApplicationStatus(),
 	})
 }
 
@@ -289,6 +281,7 @@ func (h *SettingsHandler) RegisterRoutes(router *gin.RouterGroup) {
 	{
 		settings.GET("", h.GetAllSettings)
 		settings.PUT("", h.UpdateSettings)
+		settings.POST("/restore", h.RestoreSettings)
 		settings.POST("/notifications/test", h.TestNotification)
 		settings.GET("/:key", h.GetSetting)
 		settings.PUT("/:key", h.UpdateSetting)
@@ -306,4 +299,12 @@ func safeSettingValueForAdminLog(key, value string) string {
 	default:
 		return value
 	}
+}
+
+func (h *SettingsHandler) RestoreSettings(c *gin.Context) {
+	if err := h.settingService.RestoreLastRevision(c.Request.Context()); err != nil {
+		c.JSON(http.StatusConflict, gin.H{"error": "恢复配置失败", "message": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"application": h.settingService.ApplicationStatus(), "message": "上一批配置已恢复"})
 }

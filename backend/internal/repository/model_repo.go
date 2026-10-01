@@ -110,10 +110,15 @@ func (r *ModelRepository) ListWithFilter(
 		allowedFields := map[string]bool{
 			"id":   true,
 			"name": true,
+			"provider": true,
 		}
 
 		if allowedFields[sortOpts.Field] {
-			orderBy = "models." + sortOpts.Field + " " + direction
+			field := "models." + sortOpts.Field
+			if sortOpts.Field == "provider" {
+				field = "providers.name"
+			}
+			orderBy = field + " " + direction + ", models.name ASC"
 		}
 	}
 

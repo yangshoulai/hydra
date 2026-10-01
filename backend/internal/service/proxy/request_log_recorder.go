@@ -14,14 +14,15 @@ import (
 // RequestLogEvent 请求日志异步写入事件
 type RequestLogEvent struct {
 	Log      *models.RequestLog
-	Detail   *models.RequestLogDetail    // nil 表示调试关，不写客户端请求/响应详情
-	Attempts []*models.RequestLogAttempt // 始终可写基础上游尝试信息；调试关时不含报文/头
+	Detail   *models.RequestLogDetail
+	Attempts []*models.RequestLogAttempt
+	Update   bool
 }
 
 // RequestLogRecorder 基于 worker pool 的请求日志异步写入器
 //
 // 队列满时主动降级丢弃日志，不能反向阻塞代理请求；workers 按事务写入。
-// 调用方负责判断是否进入调试模式并组装 Detail/Attempts 的敏感字段；本组件不读设置。
+// 调用方负责组装已脱敏的头信息；本组件不读取设置。
 type RequestLogRecorder struct {
 	logger *slog.Logger
 	repo   *repository.RequestLogRepository
@@ -76,6 +77,11 @@ func (r *RequestLogRecorder) Record(event RequestLogEvent) {
 	select {
 	case r.ch <- event:
 	default:
+		if event.Update {
+			// 已创建 Pending 的请求不能丢失完成事件，否则会永久停留在处理中。
+			r.process(event)
+			return
+		}
 		dropped := r.dropped.Add(1)
 		if r.logger != nil && (dropped == 1 || dropped%100 == 0) {
 			r.logger.Warn("请求日志队列已满，已丢弃日志事件",
@@ -83,6 +89,49 @@ func (r *RequestLogRecorder) Record(event RequestLogEvent) {
 				slog.Int("queue_capacity", cap(r.ch)),
 			)
 		}
+	}
+}
+
+// StartPending 必须先于异步完成事件执行，避免更新事件抢先入库。
+func (r *RequestLogRecorder) StartPending(log *models.RequestLog, detail *models.RequestLogDetail) bool {
+	if r == nil || log == nil {
+		return false
+	}
+	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		return false
+	}
+	r.wg.Add(1)
+	r.mu.Unlock()
+	defer r.wg.Done()
+	ctx, cancel := context.WithTimeout(r.workerCtx, 5*time.Second)
+	defer cancel()
+	if err := r.repo.CreatePending(ctx, log, detail); err != nil {
+		r.dropped.Add(1)
+		r.logger.Warn("创建待处理请求日志失败", slog.String("trace_id", log.TraceID), slog.String("error", err.Error()))
+		return false
+	}
+	return true
+}
+
+func (r *RequestLogRecorder) UpdatePendingMetadata(log *models.RequestLog) {
+	if r == nil || log == nil {
+		return
+	}
+	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		return
+	}
+	r.wg.Add(1)
+	r.mu.Unlock()
+	defer r.wg.Done()
+	ctx, cancel := context.WithTimeout(r.workerCtx, 2*time.Second)
+	defer cancel()
+	if err := r.repo.UpdatePendingMetadata(ctx, log); err != nil {
+		r.dropped.Add(1)
+		r.logger.Warn("更新待处理请求元信息失败", slog.String("trace_id", log.TraceID), slog.String("error", err.Error()))
 	}
 }
 
@@ -109,7 +158,24 @@ func (r *RequestLogRecorder) process(ev RequestLogEvent) {
 	ctx, cancel := context.WithTimeout(r.workerCtx, 10*time.Second)
 	defer cancel()
 
-	if err := r.repo.CreateWithTx(ctx, ev.Log, ev.Detail, ev.Attempts); err != nil {
+	var err error
+	for retry := 0; retry < 3; retry++ {
+		if ev.Update {
+			err = r.repo.CompleteWithTx(ctx, ev.Log, ev.Detail, ev.Attempts)
+		} else {
+			err = r.repo.CreateWithTx(ctx, ev.Log, ev.Detail, ev.Attempts)
+		}
+		if err == nil || ctx.Err() != nil {
+			break
+		}
+		select {
+		case <-time.After(time.Duration(retry+1) * 100 * time.Millisecond):
+		case <-ctx.Done():
+		}
+	}
+
+	if err != nil {
+		r.dropped.Add(1)
 		r.logger.Warn("写入请求日志失败",
 			slog.String("trace_id", ev.Log.TraceID),
 			slog.String("error", err.Error()),
@@ -117,27 +183,28 @@ func (r *RequestLogRecorder) process(ev RequestLogEvent) {
 	}
 }
 
-// Close 停止接收新事件并取消 worker 正在执行的写库操作。
-// 停机优先于日志完整性：遗留队列被丢弃，避免 SQLite 卡顿令重启无限等待。
-// 幂等且与并发 Record 安全。
+// Close 停止接收并限时排空完成事件；超时后取消数据库操作。
 func (r *RequestLogRecorder) Close() {
 	r.stopOnce.Do(func() {
 		r.mu.Lock()
 		r.closed = true
-		pending := len(r.ch)
 		close(r.ch)
+		r.mu.Unlock()
+		done := make(chan struct{})
+		go func() { r.wg.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			if r.cancelWorkers != nil {
+				r.cancelWorkers()
+			}
+			if r.logger != nil {
+				r.logger.Warn("请求日志排空超时", slog.Int("pending", len(r.ch)))
+			}
+			<-done
+		}
 		if r.cancelWorkers != nil {
 			r.cancelWorkers()
 		}
-		r.mu.Unlock()
-		if pending > 0 {
-			r.dropped.Add(uint64(pending))
-			if r.logger != nil {
-				r.logger.Warn("服务停止，已丢弃未写入的请求日志事件",
-					slog.Int("dropped_on_shutdown", pending),
-				)
-			}
-		}
-		r.wg.Wait()
 	})
 }

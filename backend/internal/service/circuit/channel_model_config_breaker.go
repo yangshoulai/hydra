@@ -33,15 +33,17 @@ type ChannelModelConfigBreaker struct {
 }
 
 // RecordSuccess 记录成功请求
-func (mb *ChannelModelConfigBreaker) RecordSuccess() {
+func (mb *ChannelModelConfigBreaker) RecordSuccess() ModelConfigState {
 	mb.mu.Lock()
 	defer mb.mu.Unlock()
 
+	oldState := mb.state
 	mb.lastSuccess = time.Now()
 	mb.failureCount = 0
 	mb.probeInFlight = false
 
 	mb.state = ModelConfigStateActive
+	return oldState
 }
 
 // RecordFailure 记录失败请求，返回状态变更快照。

@@ -1,9 +1,42 @@
 import { apiClient } from './api'
 
+export interface TokenUsage {
+ schema_version: number
+ parser_version: number
+ protocol: string
+ source?: string
+ normalization?: string
+ status: 'reported' | 'partial' | 'missing' | 'legacy_unknown' | 'invalid'
+ raw_usage_json: string
+ error: string
+ input_tokens: number | null
+ input_uncached_tokens: number | null
+ cache_read_input_tokens: number | null
+ cache_write_input_tokens: number | null
+ cache_write_5m_input_tokens: number | null
+ cache_write_1h_input_tokens: number | null
+ output_tokens: number | null
+ reasoning_output_tokens: number | null
+ total_tokens: number | null
+ input_text_tokens: number | null
+ input_audio_tokens: number | null
+ input_image_tokens: number | null
+ output_text_tokens: number | null
+ output_audio_tokens: number | null
+ output_image_tokens: number | null
+}
+
 export interface RequestLog {
+ usage: TokenUsage | null
+ session_hash: string
+ session_source: string
+ session_status: string
+ session_reason: string
   id: number
   created_at: string
   trace_id: string
+  processing_status: 'pending' | 'completed' | 'interrupted'
+  reasoning_effort: string
   client_ip: string
   access_token_id: number
   access_token_name: string
@@ -14,6 +47,7 @@ export interface RequestLog {
   is_stream: boolean
   status_code: number
   success: boolean
+  first_content_ms: number | null
   duration_ms: number
   route_attempts: number
   retry_count: number
@@ -42,10 +76,12 @@ export interface RequestLogDetail {
 }
 
 export interface RequestLogAttempt {
+ usage: TokenUsage | null
   id: number
   created_at: string
   trace_id: string
   attempt_num: number
+  has_log_file: boolean
   channel_id: number
   channel_name: string
   model_config_id: number
@@ -74,9 +110,14 @@ export interface RequestLogFull {
   log: RequestLog
   detail: RequestLogDetail | null
   attempts: RequestLogAttempt[]
+  has_client_log_file: boolean
 }
 
 export interface RequestLogListParams {
+ reasoning_effort?: string
+ is_stream?: boolean
+ failure_stage?: string
+ min_duration_ms?: number
   page?: number
   page_size?: number
   start_at_ms?: number
@@ -85,7 +126,7 @@ export interface RequestLogListParams {
   channel_id?: number
   access_token_id?: number
   endpoint_type?: string
-  status?: 'success' | 'failed' | ''
+  status?: 'success' | 'failed' | 'pending' | ''
   has_retry?: 'true' | 'false' | ''
   trace_id?: string
   client_ip?: string
@@ -113,6 +154,18 @@ class RequestLogService {
   async get(traceID: string): Promise<RequestLogFull> {
     const res = await apiClient.get<RequestLogFull>(`/admin/api/request-logs/${traceID}`)
     return res.data
+  }
+
+  async downloadAttempt(traceID: string, attempt: number): Promise<void> {
+    const res = await apiClient.get<Blob>(`/admin/api/request-logs/${encodeURIComponent(traceID)}/attempts/${attempt}/download`, {
+      responseType: 'blob',
+    })
+    const url = URL.createObjectURL(res.data)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `${traceID}_${attempt}.log`
+    link.click()
+    URL.revokeObjectURL(url)
   }
 
   async delete(ids: number[]): Promise<DeleteRequestLogsResponse> {

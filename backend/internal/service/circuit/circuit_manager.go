@@ -193,7 +193,10 @@ func (m *CircuitManager) GetModelConfigBreaker(modelConfigID uint, channelID uin
 // RecordKeySuccess 记录 Key 成功
 func (m *CircuitManager) RecordKeySuccess(keyID uint, traceID ...string) {
 	keyBreaker := m.GetKeyBreaker(keyID)
-	keyBreaker.RecordSuccess()
+	oldState := keyBreaker.RecordSuccess()
+	if oldState != KeyStateActive {
+		m.notifyCircuitBreaker(notificationService.Event{Type: models.NotificationEventCircuitBreaker, Title: "密钥已恢复", Fields: []notificationService.Field{{Name: "对象", Value: "密钥 #" + strconv.FormatUint(uint64(keyID), 10)}, {Name: "结果", Value: "调用成功，已退出熔断状态"}}, CreatedAt: time.Now()})
+	}
 }
 
 // RecordKeyHardFailure 记录 Key 硬故障
@@ -277,7 +280,10 @@ func (m *CircuitManager) RecordKeySoftFailure(keyID uint, channelID uint, channe
 // RecordModelConfigSuccess 记录模型配置成功
 func (m *CircuitManager) RecordModelConfigSuccess(modelConfigID uint, channelID uint, traceID ...string) {
 	breaker := m.GetModelConfigBreaker(modelConfigID, channelID)
-	breaker.RecordSuccess()
+	oldState := breaker.RecordSuccess()
+	if oldState != ModelConfigStateActive {
+		m.notifyCircuitBreaker(notificationService.Event{Type: models.NotificationEventCircuitBreaker, Title: "模型配置已恢复", Fields: []notificationService.Field{{Name: "对象", Value: "模型配置 #" + strconv.FormatUint(uint64(modelConfigID), 10)}, {Name: "结果", Value: "调用成功，已退出冷却状态"}}, CreatedAt: time.Now()})
+	}
 }
 
 // RecordModelConfigFailure 记录模型配置失败（模型映射调用失败）

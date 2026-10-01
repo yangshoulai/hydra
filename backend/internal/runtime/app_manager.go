@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -24,9 +25,12 @@ type AppManager struct {
 	logger  *slog.Logger
 	dataDir string
 
-	mu      sync.RWMutex
-	current *App
-	nextID  int64
+	mu          sync.RWMutex
+	lifecycleMu sync.Mutex
+	current     *App
+	nextID      int64
+	applyState  string
+	applyError  string
 
 	restartCh    chan string
 	shutdownCh   chan struct{}
@@ -53,6 +57,13 @@ func NewAppManager(logger *slog.Logger, dataDir string) *AppManager {
 
 // Start 启动首个 App，并启动重启调度循环
 func (m *AppManager) Start() error {
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
+	select {
+	case <-m.shutdownCh:
+		return fmt.Errorf("应用管理器已停止")
+	default:
+	}
 	if !m.loopRunning.CompareAndSwap(false, true) {
 		return nil
 	}
@@ -76,6 +87,10 @@ func (m *AppManager) loop() {
 			mergeDeadline := time.NewTimer(defaultRestartMergeWindow)
 			for {
 				select {
+				case <-m.shutdownCh:
+					mergeDeadline.Stop()
+					m.loopRunning.Store(false)
+					return
 				case moreReason := <-m.restartCh:
 					reason = normalizeReason(moreReason)
 				case <-mergeDeadline.C:
@@ -100,6 +115,13 @@ func (m *AppManager) loop() {
 }
 
 func (m *AppManager) restart(reason string) error {
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
+	select {
+	case <-m.shutdownCh:
+		return nil
+	default:
+	}
 	if !m.restarting.CompareAndSwap(false, true) {
 		m.logger.Warn("已有重启流程在执行，忽略重复请求", slog.String("reason", reason))
 		return nil
@@ -112,27 +134,72 @@ func (m *AppManager) restart(reason string) error {
 	oldApp := m.current
 	m.mu.RUnlock()
 
+	var reserved net.Listener
+	if oldApp != nil {
+		port, _, _, _ := oldApp.Components.Services.SettingService.GetServerConfig(context.Background())
+		addr := fmt.Sprintf(":%d", port)
+		if addr != oldApp.Server.Addr {
+			var err error
+			reserved, err = net.Listen("tcp", addr)
+			if err != nil {
+				m.setApplyState("failed", "新端口监听失败，原服务继续运行："+err.Error())
+				return err
+			}
+		}
+	}
 	if oldApp != nil {
 		stopCtx, cancel := context.WithTimeout(context.Background(), defaultStopTimeout)
-		_ = oldApp.Stop(stopCtx)
+		err := oldApp.Stop(stopCtx)
 		cancel()
+		if err != nil {
+			m.logger.Warn("旧实例停止存在异常", slog.String("error", err.Error()))
+		}
 	}
-
-	if err := m.startNewApp(reason); err != nil {
+	if err := m.startNewAppWithListener(reason, reserved); err != nil {
+		if reserved != nil {
+			_ = reserved.Close()
+		}
+		// 重建资源后恢复最近可用的监听配置，保留管理入口以修正配置。
+		if oldApp != nil {
+			fallback, recoveryErr := NewApp(atomic.AddInt64(&m.nextID, 1), m.dataDir, m.logger, m)
+			if recoveryErr == nil {
+				fallback.Server.Addr = oldApp.Server.Addr
+				fallback.Server.ReadTimeout = oldApp.Server.ReadTimeout
+				fallback.Server.WriteTimeout = oldApp.Server.WriteTimeout
+				fallback.Server.MaxHeaderBytes = oldApp.Server.MaxHeaderBytes
+				recoveryErr = fallback.Start()
+				if recoveryErr == nil {
+					m.mu.Lock()
+					m.current = fallback
+					m.mu.Unlock()
+				} else {
+					_ = fallback.Stop(context.Background())
+				}
+			}
+			if recoveryErr != nil {
+				m.setApplyState("failed", err.Error()+"；恢复失败："+recoveryErr.Error())
+				return err
+			}
+		}
+		m.setApplyState("failed", err.Error()+"；已恢复原监听配置")
 		return err
 	}
+	m.setApplyState("applied", "")
 
 	m.logger.Info("应用重启完成", slog.String("reason", reason))
 	return nil
 }
 
-func (m *AppManager) startNewApp(reason string) error {
+func (m *AppManager) startNewApp(reason string) error { return m.startNewAppWithListener(reason, nil) }
+
+func (m *AppManager) startNewAppWithListener(reason string, listener net.Listener) error {
 	id := atomic.AddInt64(&m.nextID, 1)
 	newApp, err := NewApp(id, m.dataDir, m.logger, m)
 	if err != nil {
 		return fmt.Errorf("创建新 App 失败: %w", err)
 	}
-	if err := newApp.Start(); err != nil {
+	if err := newApp.startWithListener(listener); err != nil {
+		_ = newApp.Stop(context.Background())
 		return fmt.Errorf("启动新 App 失败: %w", err)
 	}
 
@@ -146,6 +213,12 @@ func (m *AppManager) startNewApp(reason string) error {
 
 // RequestRestart 请求重启
 func (m *AppManager) RequestRestart(reason string) {
+	select {
+	case <-m.shutdownCh:
+		return
+	default:
+	}
+	m.setApplyState("pending_restart", "")
 	select {
 	case m.restartCh <- normalizeReason(reason):
 	default:
@@ -169,6 +242,8 @@ func (m *AppManager) Shutdown(ctx context.Context) error {
 	m.shutdownOnce.Do(func() {
 		close(m.shutdownCh)
 	})
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
 
 	m.mu.RLock()
 	current := m.current
@@ -185,4 +260,24 @@ func normalizeReason(reason string) string {
 		return "manual_restart"
 	}
 	return reason
+}
+
+func (m *AppManager) setApplyState(state, message string) {
+	m.mu.Lock()
+	m.applyState = state
+	m.applyError = message
+	m.mu.Unlock()
+}
+func (m *AppManager) ApplicationStatus() map[string]string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	state := m.applyState
+	if state == "" {
+		state = "applied"
+	}
+	addr := ""
+	if m.current != nil {
+		addr = m.current.Server.Addr
+	}
+	return map[string]string{"state": state, "error": m.applyError, "listen_address": addr}
 }

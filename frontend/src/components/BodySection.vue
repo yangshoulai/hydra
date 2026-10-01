@@ -10,7 +10,7 @@
       </template>
       <div class="section-actions">
         <n-button v-if="showCurl" size="tiny" @click.stop="copyCurl">复制为 curl</n-button>
-        <n-button size="tiny" @click.stop="downloadAll">下载原文</n-button>
+        <n-button v-if="!bodyAvailableInFile" size="tiny" @click.stop="downloadAll">{{ body ? '下载原文' : '下载头信息' }}</n-button>
       </div>
 
       <div v-if="headerEntries.length > 0" class="kv-block">
@@ -29,7 +29,7 @@
         <div class="kv-block__title">Body</div>
         <pre class="body-pre" :class="{ 'body-pre--json': prettyJSON }">{{ prettyBody }}</pre>
       </div>
-      <n-empty v-else size="small" description="（无 body）" />
+      <n-empty v-else size="small" :description="emptyBodyDescription" />
     </n-collapse-item>
   </n-collapse>
 </template>
@@ -49,6 +49,7 @@ const props = withDefaults(
     showCurl?: boolean
     filenamePrefix?: string
     defaultClosed?: boolean
+    bodyAvailableInFile?: boolean
   }>(),
   {
     method: '',
@@ -59,6 +60,7 @@ const props = withDefaults(
     showCurl: false,
     filenamePrefix: 'body',
     defaultClosed: false,
+    bodyAvailableInFile: false,
   },
 )
 
@@ -102,6 +104,12 @@ const sizeLabel = computed(() => {
   if (size < 1024) return `${size} B`
   if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`
   return `${(size / 1024 / 1024).toFixed(2)} MB`
+})
+
+const emptyBodyDescription = computed(() => {
+  if (props.bodyAvailableInFile) return '正文请下载调用日志查看'
+  if (props.bodySize) return '正文未记录或日志文件已过期'
+  return '（无 body）'
 })
 
 function downloadAll() {

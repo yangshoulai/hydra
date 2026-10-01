@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -256,6 +257,7 @@ func writeSSEEvent(c *gin.Context, flusher http.Flusher, event string, data any)
 func (h *DashboardHandler) RegisterRoutes(router *gin.RouterGroup) {
 	dashboard := router.Group("/dashboard")
 	{
+		dashboard.GET("/usage-trend", h.GetUsageTrend)
 		dashboard.GET("/circuits", h.GetCircuitStatus)
 		dashboard.POST("/circuits/clear", h.ClearCircuit)
 		metrics := dashboard.Group("/metrics")
@@ -267,4 +269,27 @@ func (h *DashboardHandler) RegisterRoutes(router *gin.RouterGroup) {
 			metrics.GET("/channel-health", h.GetChannelHealthMetrics)
 		}
 	}
+}
+
+func (h *DashboardHandler) GetUsageTrend(c *gin.Context) {
+	days, err := strconv.Atoi(c.DefaultQuery("days", "7"))
+	if err != nil || days < 1 || days > 30 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "天数必须在 1-30 之间"})
+		return
+	}
+	timezone := c.DefaultQuery("timezone", "Asia/Shanghai")
+	if len(timezone) > 100 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "时区无效"})
+		return
+	}
+	if _, err := time.LoadLocation(timezone); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "时区无效"})
+		return
+	}
+	result, err := h.dashboardService.GetUsageTrend(c.Request.Context(), days, timezone)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "获取模型用量失败"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"data": result})
 }

@@ -2,9 +2,10 @@ package proxy
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -16,12 +17,12 @@ import (
 	configService "github.com/yangshoulai/hydra/internal/service/config"
 	loggerService "github.com/yangshoulai/hydra/internal/service/logger"
 	"github.com/yangshoulai/hydra/internal/service/metrics"
+	"github.com/yangshoulai/hydra/internal/service/requestlogfile"
 )
 
 // 失败阶段标识，写入 proxyCtx.LastFailureStage 便于日志聚合排障。
 const (
 	stageRoute              = "route"
-	stageStreamProbe        = "stream_probe"
 	stageStreamForward      = "stream_forward"
 	stageNonStreamRead      = "non_stream_read"
 	stageNonStreamForward   = "non_stream_forward"
@@ -34,13 +35,16 @@ const (
 // clientCancelledStatusCode nginx 惯例：客户端主动关闭连接
 const clientCancelledStatusCode = 499
 
+const pendingProxyContextKey = "hydra_pending_proxy_log_context"
+const proxyLogFinalizedKey = "hydra_proxy_log_finalized"
+
 // ProxyService 代理服务主逻辑
 //
 // 请求处理分为五个顺序阶段：
 //  1. prepareRequest       解析请求体、校验令牌权限与模型可用性
 //  2. routeAndProxy        负载均衡 + 重试循环的外壳
 //  3. attemptOnce          单次尝试：构建请求 → 发送 → 响应分发
-//  4. handleStreamUpstream / handleNonStreamUpstream   嗅探、转发、成功统计
+//  4. handleStreamUpstream / handleNonStreamUpstream   转发、成功统计
 //  5. logFinalRequestResult    最终日志汇总（defer 触发）
 //
 // 设计原则：
@@ -54,11 +58,11 @@ const clientCancelledStatusCode = 499
 //   - proxy_logging.go   trace 日志 / 请求汇总 / 请求日志持久化
 //   - proxy_helpers.go   free-standing 工具函数
 type ProxyService struct {
+	sessions          *sessionAffinities
 	logger            *slog.Logger
 	loadBalancer      *LoadBalancer
 	requestBuilder    *RequestBuilder
 	httpClient        *HTTPClient
-	responseSniffer   *ResponseSniffer
 	responseForwarder *ResponseForwarder
 	failureClassifier *FailureClassifier
 	retryCoordinator  *RetryCoordinator
@@ -71,11 +75,8 @@ type ProxyService struct {
 
 	tokenUsageRecorder *TokenUsageRecorder
 	requestLogRecorder *RequestLogRecorder
+	attemptLogStore    requestlogfile.Store
 
-	snifferConfigMu                   sync.RWMutex
-	streamSnifferEnabled              bool
-	nonStreamSnifferEnabled           bool
-	streamSniffPacketCount            int
 	debugModeEnabled                  atomic.Bool
 	streamIdleNanos                   atomic.Int64
 	maxResponseBytes                  atomic.Int64
@@ -134,30 +135,23 @@ func NewProxyService(
 		maxRetries = config.MaxRetries
 	}
 
-	responseSniffer := NewResponseSniffer(logger)
-	snifferCfg := settingService.GetSnifferConfig(context.Background())
-	responseSniffer.UpdatePlainTextErrorKeywords(snifferCfg.Keywords)
-
 	svc := &ProxyService{
-		logger:                  logger,
-		loadBalancer:            NewLoadBalancer(logger, channelRepo, circuitManager, config.LoadBalanceStrategy),
-		requestBuilder:          NewRequestBuilder(),
-		httpClient:              NewHTTPClient(httpClientConfig, logger),
-		responseSniffer:         responseSniffer,
-		responseForwarder:       NewResponseForwarder(logger),
-		failureClassifier:       NewFailureClassifier(),
-		retryCoordinator:        NewRetryCoordinator(logger, maxRetries, retryDelay, nil),
-		circuitManager:          circuitManager,
-		channelKeyRepo:          channelKeyRepo,
-		modelConfigRepo:         modelConfigRepo,
-		accessTokenRepo:         accessTokenRepo,
-		settingService:          settingService,
-		runtimeMetrics:          runtimeMetrics,
-		tokenUsageRecorder:      NewTokenUsageRecorder(logger, modelConfigRepo, channelKeyRepo, accessTokenRepo, 1024, 4),
-		requestLogRecorder:      requestLogRecorder,
-		streamSnifferEnabled:    snifferCfg.StreamEnabled,
-		nonStreamSnifferEnabled: snifferCfg.NonStreamEnabled,
-		streamSniffPacketCount:  normalizeStreamSniffPacketCount(snifferCfg.StreamPacketCount),
+		logger:             logger,
+		sessions:           newSessionAffinities(),
+		loadBalancer:       NewLoadBalancer(logger, channelRepo, circuitManager, config.LoadBalanceStrategy),
+		requestBuilder:     NewRequestBuilder(),
+		httpClient:         NewHTTPClient(httpClientConfig, logger),
+		responseForwarder:  NewResponseForwarder(logger),
+		failureClassifier:  NewFailureClassifier(),
+		retryCoordinator:   NewRetryCoordinator(logger, maxRetries, retryDelay, nil),
+		circuitManager:     circuitManager,
+		channelKeyRepo:     channelKeyRepo,
+		modelConfigRepo:    modelConfigRepo,
+		accessTokenRepo:    accessTokenRepo,
+		settingService:     settingService,
+		runtimeMetrics:     runtimeMetrics,
+		tokenUsageRecorder: NewTokenUsageRecorder(logger, modelConfigRepo, channelKeyRepo, accessTokenRepo, 1024, 4),
+		requestLogRecorder: requestLogRecorder,
 	}
 	svc.debugModeEnabled.Store(settingService.GetBool(context.Background(), models.SettingLogDebugEnabled, false))
 	svc.updateStreamIdleTimeout(config.StreamIdleTimeout)
@@ -186,6 +180,79 @@ func (ps *ProxyService) Close() {
 	}
 }
 
+func (ps *ProxyService) SetAttemptLogStore(store requestlogfile.Store) { ps.attemptLogStore = store }
+func (ps *ProxyService) AttemptLogStore() requestlogfile.Store         { return ps.attemptLogStore }
+
+// RequestLogMiddleware 在鉴权后、限流前建立 Pending 记录。
+func (ps *ProxyService) RequestLogMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if c.Request.Method != http.MethodPost {
+			c.Next()
+			return
+		}
+		traceID := GetTraceIDFromContext(c)
+		proxyCtx := NewProxyContext(traceID, "", false, nil, nil)
+		proxyCtx.DebugMode = ps.isDebugModeEnabled()
+		proxyCtx.RequestHeaders = c.Request.Header.Clone()
+		ps.startPendingLog(c, proxyCtx, "")
+		ps.captureClientResponse(c, traceID, proxyCtx.DebugMode)
+		c.Set(pendingProxyContextKey, proxyCtx)
+		defer func() {
+			defer closeClientResponseSpool(c)
+			panicValue := recover()
+			if finalized, _ := c.Get(proxyLogFinalizedKey); finalized != true {
+				status := c.Writer.Status()
+				if panicValue != nil || !c.Writer.Written() && status == http.StatusOK {
+					status = http.StatusInternalServerError
+					c.Status(status)
+				}
+				proxyCtx.LastFailureStage = "middleware"
+				ps.logFinalRequestResult(c, proxyCtx, fmt.Errorf("请求在代理处理前终止：HTTP %d", status))
+			}
+			if panicValue != nil {
+				panic(panicValue)
+			}
+		}()
+		c.Next()
+	}
+}
+
+func closeClientResponseSpool(c *gin.Context) {
+	if value, ok := c.Get("hydra_response_spool"); ok {
+		if spool, ok := value.(interface{ Close() error }); ok {
+			_ = spool.Close()
+		}
+	}
+}
+
+func (ps *ProxyService) startPendingLog(c *gin.Context, proxyCtx *ProxyContext, endpointType string) {
+	if ps.requestLogRecorder == nil {
+		return
+	}
+	createdAt := proxyCtx.StartTime
+	proxyCtx.PendingLogCreated = ps.requestLogRecorder.StartPending(&models.RequestLog{
+		CreatedAt: proxyCtx.StartTime, TraceID: proxyCtx.TraceID, ProcessingStatus: "pending",
+		ClientIP: c.ClientIP(), AccessTokenID: getAccessTokenIDFromContext(c),
+		AccessTokenName: getAccessTokenNameFromContext(c), Method: c.Request.Method,
+		Path: c.Request.URL.Path, EndpointType: endpointType,
+	}, &models.RequestLogDetail{
+		TraceID: proxyCtx.TraceID, CreatedAt: createdAt,
+		RequestHeadersJSON: marshalHeaders(sanitizeHeaders(proxyCtx.RequestHeaders)),
+	})
+}
+
+func (ps *ProxyService) captureClientResponse(c *gin.Context, traceID string, debugMode bool) {
+	if !debugMode || ps.attemptLogStore.Dir == "" {
+		return
+	}
+	if spool, err := ps.attemptLogStore.OpenSpool(traceID, 0, "client"); err == nil {
+		c.Writer = &captureResponseWriter{ResponseWriter: c.Writer, spool: spool, logger: ps.logger}
+		c.Set("hydra_response_spool", spool)
+	} else {
+		ps.logger.Warn("创建客户端响应日志失败", slog.String("trace_id", traceID), slog.String("error", err.Error()))
+	}
+}
+
 // =============================================================================
 // 对外 API
 // =============================================================================
@@ -193,12 +260,37 @@ func (ps *ProxyService) Close() {
 // ProxyRequest 通用代理请求入口
 func (ps *ProxyService) ProxyRequest(c *gin.Context, ep endpoint.Endpoint) (retErr error) {
 	traceID := GetTraceIDFromContext(c)
-	proxyCtx := NewProxyContext(traceID, "", false, ep, nil)
+	value, _ := c.Get(pendingProxyContextKey)
+	proxyCtx, ok := value.(*ProxyContext)
+	if !ok || proxyCtx == nil {
+		proxyCtx = NewProxyContext(traceID, "", false, ep, nil)
+		proxyCtx.DebugMode = ps.isDebugModeEnabled()
+		proxyCtx.RequestHeaders = c.Request.Header.Clone()
+		ps.startPendingLog(c, proxyCtx, ep.GetType())
+		ps.captureClientResponse(c, traceID, proxyCtx.DebugMode)
+		defer closeClientResponseSpool(c)
+	}
+	proxyCtx.Endpoint = ep
 	cancelTotalBudget := ps.applyTotalTimeout(c, proxyCtx)
 	defer cancelTotalBudget()
+	defer ps.releaseSession(proxyCtx)
 
 	defer func() {
+		panicValue := recover()
+		if panicValue != nil {
+			retErr = fmt.Errorf("代理处理异常")
+			c.Status(http.StatusInternalServerError)
+		}
+		if retErr != nil && !c.Writer.Written() {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": gin.H{
+				"message": "Internal server error", "type": "internal_error", "trace_id": traceID,
+			}})
+		}
 		ps.logFinalRequestResult(c, proxyCtx, retErr)
+		c.Set(proxyLogFinalizedKey, true)
+		if panicValue != nil {
+			panic(panicValue)
+		}
 	}()
 
 	ps.logTraceInfo(traceID, "接收代理请求",
@@ -222,12 +314,6 @@ func (ps *ProxyService) ProxyRequest(c *gin.Context, ep endpoint.Endpoint) (retE
 	return retErr
 }
 
-// UpdateSnifferKeywords 更新嗅探器的明文错误关键词
-func (ps *ProxyService) UpdateSnifferKeywords(keywords []string) {
-	ps.responseSniffer.UpdatePlainTextErrorKeywords(keywords)
-	ps.logger.Info("嗅探器关键词已更新", "count", len(keywords))
-}
-
 // OnConfigChanged 实现 ConfigListener 接口，响应配置变更
 func (ps *ProxyService) OnConfigChanged(ctx context.Context, category string) {
 	switch category {
@@ -235,8 +321,6 @@ func (ps *ProxyService) OnConfigChanged(ctx context.Context, category string) {
 		ps.reloadLoggingConfig(ctx)
 	case "proxy":
 		ps.reloadProxyConfig(ctx)
-	case "sniffer":
-		ps.reloadSnifferConfig(ctx)
 	}
 }
 
@@ -251,7 +335,7 @@ func (ps *ProxyService) routeAndProxy(c *gin.Context, proxyCtx *ProxyContext) er
 			return ps.finishTotalBudgetExceeded(c, proxyCtx, nil, nil, nil)
 		}
 
-		routeResult, routeErr := ps.loadBalancer.Route(c.Request.Context(), proxyCtx)
+		routeResult, routeErr := ps.routeWithSession(c.Request.Context(), proxyCtx)
 		if routeErr != nil {
 			return ps.handleRouteFailure(c, proxyCtx, routeErr)
 		}
@@ -282,7 +366,13 @@ func (ps *ProxyService) handleRouteFailure(c *gin.Context, proxyCtx *ProxyContex
 		return ps.finishTotalBudgetExceeded(c, proxyCtx, nil, nil, routeErr)
 	}
 
-	ps.responseForwarder.ForwardErrorResponse(c, http.StatusBadGateway, "model unavailable: "+proxyCtx.Model, proxyCtx.TraceID)
+	if errors.Is(routeErr, ErrSessionRouteUnavailable) {
+		proxyCtx.SessionStatus = "unavailable"
+		proxyCtx.SessionReason = routeErr.Error()
+		ps.responseForwarder.ForwardErrorResponse(c, http.StatusConflict, routeErr.Error(), proxyCtx.TraceID)
+	} else {
+		ps.responseForwarder.ForwardErrorResponse(c, http.StatusBadGateway, "model unavailable: "+proxyCtx.Model, proxyCtx.TraceID)
+	}
 	ps.recordRequestMetrics(false, proxyCtx.Model, nil, 0, 0)
 	return routeErr
 }
@@ -299,6 +389,7 @@ func (ps *ProxyService) reloadLoggingConfig(ctx context.Context) {
 	loggerService.SetLogFormat(logFormat)
 	addSource := ps.settingService.GetBool(ctx, models.SettingLogAddSource, false)
 	loggerService.SetAddSource(addSource)
+	loggerService.UpdateFileConfig(ps.settingService.GetBool(ctx, models.SettingLogFileEnabled, true), ps.settingService.GetInt(ctx, models.SettingLogFileMaxSize, 100), ps.settingService.GetInt(ctx, models.SettingLogFileMaxBackups, 10), ps.settingService.GetInt(ctx, models.SettingLogFileMaxAge, 30), ps.settingService.GetBool(ctx, models.SettingLogFileCompress, true))
 	ps.logger.Info("代理日志级别已热更新",
 		slog.String("effective_log_level", effectiveLogLevel),
 		slog.String("log_format", logFormat),
@@ -315,9 +406,7 @@ func (ps *ProxyService) reloadProxyConfig(ctx context.Context) {
 	rateLimitConfig := ps.settingService.GetProxyRateLimitConfig(ctx)
 	retryDelay := 500 * time.Millisecond
 
-	ps.httpClient.UpdateRequestTimeout(requestTimeout)
-	ps.httpClient.UpdateResponseHeaderTimeout(upstreamHeaderTimeout)
-	ps.httpClient.UpdateUpstreamProxyURL(networkProxyURL)
+	ps.httpClient.UpdateProxyConfig(requestTimeout, upstreamHeaderTimeout, networkProxyURL)
 	ps.retryCoordinator.UpdateConfig(maxRetry, retryDelay)
 	ps.updateStreamIdleTimeout(streamIdleTimeout)
 	ps.updateTotalTimeout(totalTimeout)
@@ -346,38 +435,6 @@ func (ps *ProxyService) reloadProxyConfig(ctx context.Context) {
 		slog.Int("rate_limit_token_rps", rateLimitConfig.TokenRPS),
 		slog.Duration("retry_delay", retryDelay),
 	)
-}
-
-func (ps *ProxyService) reloadSnifferConfig(ctx context.Context) {
-	cfg := ps.settingService.GetSnifferConfig(ctx)
-	ps.updateSnifferConfig(cfg)
-	ps.responseSniffer.UpdatePlainTextErrorKeywords(cfg.Keywords)
-	ps.logger.Info("响应嗅探配置已更新",
-		slog.Bool("stream_sniffer_enabled", cfg.StreamEnabled),
-		slog.Bool("non_stream_sniffer_enabled", cfg.NonStreamEnabled),
-		slog.Int("stream_packet_count", cfg.StreamPacketCount),
-		slog.Int("keywords_count", len(cfg.Keywords)),
-	)
-}
-
-func (ps *ProxyService) updateSnifferConfig(cfg configService.SnifferConfig) {
-	ps.snifferConfigMu.Lock()
-	ps.streamSnifferEnabled = cfg.StreamEnabled
-	ps.nonStreamSnifferEnabled = cfg.NonStreamEnabled
-	ps.streamSniffPacketCount = normalizeStreamSniffPacketCount(cfg.StreamPacketCount)
-	ps.snifferConfigMu.Unlock()
-}
-
-func (ps *ProxyService) getStreamSnifferConfig() (enabled bool, streamPacketCount int) {
-	ps.snifferConfigMu.RLock()
-	defer ps.snifferConfigMu.RUnlock()
-	return ps.streamSnifferEnabled, ps.streamSniffPacketCount
-}
-
-func (ps *ProxyService) isNonStreamSnifferEnabled() bool {
-	ps.snifferConfigMu.RLock()
-	defer ps.snifferConfigMu.RUnlock()
-	return ps.nonStreamSnifferEnabled
 }
 
 func (ps *ProxyService) isDebugModeEnabled() bool {
@@ -435,4 +492,15 @@ func (ps *ProxyService) getNonStreamKeepaliveConfig() configService.NonStreamKee
 
 func (ps *ProxyService) GetHTTPClient() *HTTPClient {
 	return ps.httpClient
+}
+
+func (ps *ProxyService) RecorderErrors() map[string]uint64 {
+	result := map[string]uint64{}
+	if ps.tokenUsageRecorder != nil {
+		result["usage"] = ps.tokenUsageRecorder.dropped.Load()
+	}
+	if ps.requestLogRecorder != nil {
+		result["request_log"] = ps.requestLogRecorder.dropped.Load()
+	}
+	return result
 }

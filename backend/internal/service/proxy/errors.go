@@ -17,12 +17,8 @@ var (
 	ErrRequestBodyTooLarge = errors.New("request body too large")
 	// ErrUpstreamCallFailed 上游调用失败
 	ErrUpstreamCallFailed = errors.New("upstream call failed")
-	// ErrFake200Response 假 200 响应
-	ErrFake200Response = errors.New("fake 200 response")
-	// ErrEmptySniffResult 嗅探响应为空
-	ErrEmptySniffResult = errors.New("empty sniff result")
-	// ErrResponseValidationFailed 响应校验失败
-	ErrResponseValidationFailed = errors.New("response validation failed")
+	// ErrEmptyResponse 响应为空
+	ErrEmptyResponse = errors.New("empty response")
 	// ErrUpstreamStreamIdle 上游流在空闲期限内未继续输出数据
 	ErrUpstreamStreamIdle = errors.New("upstream stream idle timeout")
 	// ErrUpstreamResponseTooLarge 非流式上游响应超过系统限制
@@ -94,17 +90,6 @@ func NewUpstreamCallError(detail string) error {
 	}
 	return &detailedProxyError{
 		base:   ErrUpstreamCallFailed,
-		detail: detail,
-	}
-}
-
-// NewResponseValidationError 创建响应校验错误
-func NewResponseValidationError(detail string) error {
-	if detail == "" {
-		return ErrResponseValidationFailed
-	}
-	return &detailedProxyError{
-		base:   ErrResponseValidationFailed,
 		detail: detail,
 	}
 }

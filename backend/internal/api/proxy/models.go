@@ -5,7 +5,6 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
-	"github.com/yangshoulai/hydra/internal/endpoint"
 	"github.com/yangshoulai/hydra/internal/middleware"
 	"github.com/yangshoulai/hydra/internal/models"
 	"github.com/yangshoulai/hydra/internal/repository"
@@ -39,31 +38,10 @@ type ModelsResponse struct {
 	Data   []ModelObject `json:"data"`
 }
 
-// GeminiModelsResponse Gemini Models API 响应结构
-type GeminiModelsResponse struct {
-	Models        []GeminiModel `json:"models"`
-	NextPageToken string        `json:"nextPageToken,omitempty"`
-}
-
-// GeminiModel Gemini 模型对象
-type GeminiModel struct {
-	Name                       string   `json:"name"`
-	DisplayName                string   `json:"displayName,omitempty"`
-	Description                string   `json:"description,omitempty"`
-	Version                    string   `json:"version,omitempty"`
-	SupportedGenerationMethods []string `json:"supportedGenerationMethods,omitempty"`
-}
-
 // Handle 处理 GET /v1/models 请求
 // 返回系统中所有可用的统一模型名列表
 func (h *ModelsHandler) Handle(c *gin.Context) {
 	h.handleModelsByEndpointType(c, "")
-}
-
-// HandleV1Beta 处理 GET /v1beta/models 请求
-// 返回系统中所有支持 Gemini 端点的统一模型名列表
-func (h *ModelsHandler) HandleV1Beta(c *gin.Context) {
-	h.handleModelsByEndpointType(c, endpoint.TypeGemini)
 }
 
 func (h *ModelsHandler) handleModelsByEndpointType(c *gin.Context, endpointType string) {
@@ -96,11 +74,6 @@ func (h *ModelsHandler) handleModelsByEndpointType(c *gin.Context, endpointType 
 	}
 
 	modelList = filterModelsByTokenScope(c, modelList)
-
-	if endpointType == endpoint.TypeGemini {
-		c.JSON(http.StatusOK, buildGeminiModelsResponse(modelList))
-		return
-	}
 
 	// 构建响应
 	modelObjects := make([]ModelObject, 0, len(modelList))
@@ -155,21 +128,4 @@ func filterModelsByTokenScope(c *gin.Context, modelList []models.Model) []models
 		}
 	}
 	return filtered
-}
-
-func buildGeminiModelsResponse(modelList []models.Model) GeminiModelsResponse {
-	modelsData := make([]GeminiModel, 0, len(modelList))
-	for _, model := range modelList {
-		modelsData = append(modelsData, GeminiModel{
-			Name:                       "models/" + model.Name,
-			DisplayName:                model.Name,
-			Description:                model.Name,
-			Version:                    "",
-			SupportedGenerationMethods: []string{"generateContent", "streamGenerateContent"},
-		})
-	}
-
-	return GeminiModelsResponse{
-		Models: modelsData,
-	}
 }

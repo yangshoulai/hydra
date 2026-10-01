@@ -9,6 +9,5 @@ func DefaultEndpoints() []Endpoint {
 		&ImagesGenerationsEndpoint{},
 		&ImagesEditEndpoint{},
 		&MessagesEndpoint{},
-		&GeminiEndpoint{},
 	}
 }

@@ -9,11 +9,14 @@ import (
 
 	"github.com/yangshoulai/hydra/internal/repository"
 	"github.com/yangshoulai/hydra/internal/service/circuit"
+	"github.com/yangshoulai/hydra/internal/service/config"
 	metricsService "github.com/yangshoulai/hydra/internal/service/metrics"
 )
 
 // DashboardService 仪表盘服务
 type DashboardService struct {
+	settings        *config.SettingService
+	usageCache      usageTrendCache
 	logger          *slog.Logger
 	channelRepo     *repository.ChannelRepository
 	channelKeyRepo  *repository.ChannelKeyRepository
@@ -318,6 +321,12 @@ func (s *DashboardService) buildChannelHealthMetrics(
 		TotalChannels: len(channels),
 	}
 
+	unavailableKeys := make(map[uint]bool)
+	for _, breaker := range s.circuitManager.SnapshotBreakers() {
+		if breaker.Kind == "key" {
+			unavailableKeys[breaker.ID] = true
+		}
+	}
 	for _, channel := range channels {
 		keys, err := s.channelKeyRepo.FindByChannelID(ctx, channel.ID)
 		if err != nil {
@@ -329,7 +338,7 @@ func (s *DashboardService) buildChannelHealthMetrics(
 
 		healthyKeys := 0
 		for _, key := range keys {
-			if key.Status == "active" {
+			if key.Status == "active" && !unavailableKeys[key.ID] {
 				healthyKeys++
 			}
 		}
@@ -341,8 +350,8 @@ func (s *DashboardService) buildChannelHealthMetrics(
 
 		channelStat := aggregates[channel.ID]
 		successRate := 0.0
-		if channelStat.TotalRequests > 0 {
-			successRate = float64(channelStat.SuccessRequests) / float64(channelStat.TotalRequests) * 100
+		if completed := channelStat.SuccessRequests + channelStat.FailedRequests; completed > 0 {
+			successRate = float64(channelStat.SuccessRequests) / float64(completed) * 100
 		}
 
 		channelName := channel.Name
@@ -410,8 +419,8 @@ func (s *DashboardService) buildModelStats(ctx context.Context, logSnapshot *das
 	}
 
 	for _, item := range agg {
-		if item.TotalRequests > 0 {
-			item.SuccessRate = float64(item.SuccessRequests) / float64(item.TotalRequests) * 100
+		if item.SuccessRequests+item.FailedRequests > 0 {
+			item.SuccessRate = float64(item.SuccessRequests) / float64(item.SuccessRequests+item.FailedRequests) * 100
 		}
 		stats.ModelList = append(stats.ModelList, item)
 	}
@@ -542,14 +551,17 @@ func toSuccessRateStats(summary *repository.RequestLogSummary) SuccessRateStats 
 	}
 
 	successRate := 0.0
-	if summary.TotalRequests > 0 {
-		successRate = float64(summary.SuccessRequests) / float64(summary.TotalRequests) * 100
+	if completed := summary.SuccessRequests + summary.FailedRequests; completed > 0 {
+		successRate = float64(summary.SuccessRequests) / float64(completed) * 100
 	}
 
 	return SuccessRateStats{
-		TotalRequests:   summary.TotalRequests,
-		SuccessRequests: summary.SuccessRequests,
-		FailedRequests:  summary.FailedRequests,
-		SuccessRate:     successRate,
+		TotalRequests:       summary.TotalRequests,
+		SuccessRequests:     summary.SuccessRequests,
+		FailedRequests:      summary.FailedRequests,
+		PendingRequests:     summary.PendingRequests,
+		CancelledRequests:   summary.CancelledRequests,
+		InterruptedRequests: summary.InterruptedRequests,
+		SuccessRate:         successRate,
 	}
 }

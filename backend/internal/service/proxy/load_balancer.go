@@ -88,6 +88,7 @@ func (lb *LoadBalancer) Route(ctx context.Context, proxyCtx *ProxyContext) (*Rou
 		excludeModelMap,
 		excludeKeyMap,
 		proxyCtx.TraceID,
+		affinityForContext(proxyCtx),
 	)
 	if err != nil {
 		return nil, err
@@ -105,6 +106,7 @@ func (lb *LoadBalancer) routeWithExclusions(
 	excludeModelConfigs map[uint]bool,
 	excludeKeys map[uint]bool,
 	traceID string,
+	preference ...*routeAffinity,
 ) (*RouteResult, error) {
 	for guard := 0; guard < 32; guard++ {
 		channels, err := lb.channelSelector.SelectChannels(ctx, model, endpointType, isStream, excludeChannels)
@@ -129,7 +131,17 @@ func (lb *LoadBalancer) routeWithExclusions(
 			return nil, ErrNoAvailableRoute
 		}
 
-		selectedCandidate := lb.modelRouter.RouteModel(modelCandidates, traceID)
+		var preferred *routeAffinity
+		if len(preference) > 0 {
+			preferred = preference[0]
+		}
+		selectedCandidate := preferredCandidate(modelCandidates, preferred)
+		if selectedCandidate == nil {
+			if preferred != nil && preferred.Strict && preferred.ChannelID > 0 {
+				return nil, ErrSessionRouteUnavailable
+			}
+			selectedCandidate = lb.modelRouter.RouteModel(modelCandidates, traceID)
+		}
 		if selectedCandidate == nil {
 			return nil, ErrNoAvailableRoute
 		}
@@ -137,6 +149,18 @@ func (lb *LoadBalancer) routeWithExclusions(
 		routeResult, ok := lb.selectRouteFromModelCandidate(selectedCandidate)
 		if !ok {
 			return nil, ErrNoAvailableRoute
+		}
+		if preferred != nil && preferred.ChannelID == routeResult.Channel.ID {
+			for _, key := range selectedCandidate.keys {
+				if key.ID == preferred.KeyID {
+					copied := key
+					routeResult.Key = &copied
+					break
+				}
+			}
+			if preferred.Strict && preferred.KeyID > 0 && routeResult.Key.ID != preferred.KeyID {
+				return nil, ErrSessionRouteUnavailable
+			}
 		}
 		probeReserved, keyUnavailable, modelConfigUnavailable := lb.tryReserveRouteProbe(routeResult)
 		if probeReserved {
@@ -341,4 +365,34 @@ func filterKeysByGroup(keys []models.ChannelKey, groups map[string]struct{}) []m
 
 func filterKeysByConfig(keys []models.ChannelKey, config models.ChannelModelConfig) []models.ChannelKey {
 	return filterKeysByGroup(keys, collectKeyGroupsFromConfig(config))
+}
+
+func affinityForContext(pc *ProxyContext) *routeAffinity {
+	if pc.RequiredRoute != nil {
+		return pc.RequiredRoute
+	}
+	return pc.PreferredRoute
+}
+func preferredCandidate(candidates []*modelRouteCandidate, preferred *routeAffinity) *modelRouteCandidate {
+	if preferred == nil || preferred.ChannelID == 0 {
+		return nil
+	}
+	var sameChannel *modelRouteCandidate
+	for _, candidate := range candidates {
+		if candidate.channel.ID != preferred.ChannelID {
+			continue
+		}
+		if sameChannel == nil {
+			sameChannel = candidate
+		}
+		for _, key := range candidate.keys {
+			if key.ID == preferred.KeyID {
+				return candidate
+			}
+		}
+	}
+	if preferred.Strict && preferred.KeyID > 0 {
+		return nil
+	}
+	return sameChannel
 }
