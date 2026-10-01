@@ -61,7 +61,17 @@ function valueFor(row: ModelUsageDay, key: string): number | null {
  const counts: Record<string,number> = { total:row.total_known_requests,input_tokens:row.input_known_requests,output_tokens:row.output_known_requests,cache_read_tokens:row.cache_read_known_requests,cache_write_tokens:row.cache_write_known_requests,reasoning_tokens:row.reasoning_known_requests }
  return (counts[key] || 0)>0 ? values[key] ?? null : null
 }
-function modelColor(name:string) { let hash=0; for (const char of name) hash=(hash*31+char.charCodeAt(0))>>>0; return `hsl(${hash%360}, 55%, 43%)` }
+const chartPalette = ['#3157c7', '#159570', '#7650c9', '#c05b3d', '#ad7c22', '#66829f', '#a35c92', '#2f8b9c']
+function modelColor(name:string) { let hash=0; for (const char of name) hash=(hash*31+char.charCodeAt(0))>>>0; return chartPalette[hash % chartPalette.length] }
+function tokenLabel(value:number|null|undefined) { return value == null ? '未上报' : formatCompactNumber(value) }
+function tooltipHTML(date:string, entries:Array<{seriesName:string;value:unknown}>):string {
+  const rows = entries.map((item) => {
+    const row = trend.value?.rows.find(candidate => candidate.date === date && candidate.model === item.seriesName)
+    const value = typeof item.value === 'number' ? item.value : null
+    return `<div class="usage-tooltip__row"><span class="usage-tooltip__model"><i style="background:${modelColor(item.seriesName)}"></i>${item.seriesName}</span><strong>${tokenLabel(value)}</strong><span class="usage-tooltip__detail">输入 ${tokenLabel(row ? valueFor(row, 'input_tokens') : null)} · 输出 ${tokenLabel(row ? valueFor(row, 'output_tokens') : null)} · ${row?.requests ?? 0} 次请求</span></div>`
+  }).join('')
+  return `<div class="usage-tooltip"><div class="usage-tooltip__date">${date}</div>${rows}</div>`
+}
 async function render() {
  await nextTick()
  if (!chartElement.value || tableView.value || !models.value.length) return
@@ -86,19 +96,15 @@ async function render() {
  chart.setOption({
   animationDuration:200,
   legend:{type:'scroll',top:0,selected,data:models.value},
-  tooltip:{trigger:'axis',renderMode:'richText',formatter:(parameters: unknown) => {
+  tooltip:{trigger:'axis',renderMode:'html',backgroundColor:'transparent',borderWidth:0,padding:0,extraCssText:'box-shadow:none;',formatter:(parameters: unknown) => {
    const entries = (Array.isArray(parameters) ? parameters : [parameters]) as Array<{seriesName:string;dataIndex:number;value:unknown}>
    const date = trend.value?.dates[entries[0]?.dataIndex ?? 0] || ''
-   return [date,...entries.map(item=>{
-    const row=trend.value?.rows.find(row=>row.date===date && row.model===item.seriesName)
-    const number=(value:number|null)=>value==null?'未上报':value.toLocaleString('en-US')
-    return `${item.seriesName}: ${number(typeof item.value==='number'?item.value:null)} Token\n  输入 ${row?number(valueFor(row,'input_tokens')):'—'} · 输出 ${row?number(valueFor(row,'output_tokens')):'—'} · 请求 ${row?.requests ?? 0}${row?.unknown_requests?' · 含不完整用量':''}`
-   })].join('\n')
+   return tooltipHTML(date, entries)
   }},
-  grid:{left:24,right:24,top:48,bottom:24,containLabel:true},
-  xAxis:{type:'category',boundaryGap:false,data:trend.value?.dates || []},
-  yAxis:{type:'value',min:0,name:'Token',axisLabel:{formatter:formatCompactNumber}},
-  series:models.value.map(model=>({name:model,type:'line',smooth:false,showSymbol:true,symbolSize:6,connectNulls:false,itemStyle:{color:modelColor(model)},lineStyle:{width:2},data:trend.value?.dates.map(date=>{
+  grid:{left:18,right:18,top:58,bottom:30,containLabel:true},
+  xAxis:{type:'category',boundaryGap:false,data:trend.value?.dates || [],axisTick:{show:false},axisLine:{lineStyle:{color:'#d9dee8'}},axisLabel:{color:'#7a8291',margin:12}},
+  yAxis:{type:'value',min:0,name:'Token',nameTextStyle:{color:'#7a8291',padding:[0,0,8,0]},splitNumber:4,axisLabel:{formatter:formatCompactNumber,color:'#7a8291'},splitLine:{lineStyle:{color:'#e8ebf1',type:'dashed'}}},
+  series:models.value.map(model=>({name:model,type:'line',smooth:0.18,showSymbol:false,symbol:'circle',symbolSize:7,connectNulls:false,emphasis:{focus:'series',scale:true},itemStyle:{color:modelColor(model)},lineStyle:{width:2.5,color:modelColor(model)},data:trend.value?.dates.map(date=>{
    const row=trend.value?.rows.find(row=>row.date===date && row.model===model)
    if (row) return valueFor(row,dimension.value)
    if (!trend.value?.coverage_start || date < coverageDate) return null
@@ -119,6 +125,13 @@ onMounted(()=>{void load();observer=new ResizeObserver(()=>chart?.resize());if(c
 onUnmounted(()=>{++sequence;if(interval)clearInterval(interval);observer?.disconnect();chart?.dispose()})
 </script>
 <style scoped>
-.model-usage-chart { width:100%;height:320px; }
+.model-usage-chart { width:100%;height:360px; }
+:global(.usage-tooltip) { min-width:240px; padding:12px 14px; color:#1d2430; border:1px solid rgba(28,39,58,.12); border-radius:10px; background:rgba(255,255,255,.98); box-shadow:0 10px 28px rgba(20,31,53,.16); font-family:inherit; }
+:global(.usage-tooltip__date) { margin-bottom:9px; padding-bottom:8px; border-bottom:1px solid #edf0f4; color:#6d7583; font-size:11px; font-weight:600; }
+:global(.usage-tooltip__row) { display:grid; grid-template-columns:minmax(110px,1fr) auto; gap:2px 14px; align-items:center; padding:5px 0; }
+:global(.usage-tooltip__model) { display:flex; align-items:center; gap:7px; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; }
+:global(.usage-tooltip__model i) { width:8px; height:8px; flex:none; border-radius:50%; }
+:global(.usage-tooltip__row strong) { font-size:13px; font-weight:700; }
+:global(.usage-tooltip__detail) { grid-column:1 / -1; color:#89919d; font-size:10px; }
 @media(max-width:720px) { .table-toolbar { flex-wrap:wrap; } .model-usage-chart { height:260px; } }
 </style>

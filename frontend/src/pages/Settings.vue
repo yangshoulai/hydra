@@ -435,9 +435,24 @@
 
       <section class="panel-card">
         <header class="panel-card__header">
-          <h3 class="panel-card__title">日志与调试</h3>
+          <h3 class="panel-card__title">日志</h3>
         </header>
         <div class="panel-card__body panel-card__body--flush">
+          <div class="setting-row">
+            <div class="setting-row__info">
+              <div class="setting-row__label">记录调用日志</div>
+              <div class="setting-row__desc">记录客户端与渠道调用的完整请求、响应正文和流式内容，便于排障。日志可能包含敏感信息，排障完成后建议关闭。</div>
+            </div>
+            <div class="setting-row__control">
+              <n-space align="center">
+                <n-switch v-model:value="debugModeEnabled" />
+                <n-tag :type="debugModeEnabled ? 'warning' : 'default'" :bordered="false" size="small">
+                  {{ debugModeEnabled ? '已开启' : '已关闭' }}
+                </n-tag>
+              </n-space>
+            </div>
+          </div>
+
           <div class="setting-row">
             <div class="setting-row__info">
               <div class="setting-row__label">日志保留天数</div>
@@ -458,20 +473,6 @@
             </div>
           </div>
 
-          <div class="setting-row">
-            <div class="setting-row__info">
-              <div class="setting-row__label">调试模式</div>
-              <div class="setting-row__desc">记录完整请求与响应正文，便于排障。含敏感信息，排障完成后建议关闭。</div>
-            </div>
-            <div class="setting-row__control">
-              <n-space align="center">
-                <n-switch v-model:value="debugModeEnabled" />
-                <n-tag :type="debugModeEnabled ? 'warning' : 'default'" :bordered="false" size="small">
-                  {{ debugModeEnabled ? '已启用' : '已关闭' }}
-                </n-tag>
-              </n-space>
-            </div>
-          </div>
         </div>
       </section>
 
@@ -587,9 +588,9 @@
       </template>
     </n-modal>
 
-    <n-modal v-model:show="showDebugModeConfirm" preset="dialog" title="启用调试模式">
+    <n-modal v-model:show="showDebugModeConfirm" preset="dialog" title="开启调用日志记录">
       <n-space vertical :size="6">
-        <n-text>调试模式会记录更完整请求/响应内容，可能包含敏感信息。</n-text>
+        <n-text>调用日志会记录客户端与渠道的请求、响应正文和流式内容，可能包含敏感信息。</n-text>
         <n-text depth="3" style="font-size: 12px">· 仅建议在问题排查阶段临时开启</n-text>
         <n-text depth="3" style="font-size: 12px">· 可能产生大量日志，注意磁盘占用</n-text>
       </n-space>
@@ -911,7 +912,7 @@ const savedPayload = ref<Record<string,string>>({})
 const pendingPatch = ref<Record<string,string>>({})
 const showSavePreview = ref(false)
 const drawerWidth = window.innerWidth
-const settingLabels: Record<string,string> = {"proxy_session_affinity_enabled": "会话粘滞", "proxy_session_affinity_ttl": "会话空闲有效期（秒）", "security_jwt_secret": "管理员登录签名密钥", "server_port": "服务端口", "server_read_timeout": "服务读取超时（秒）", "server_write_timeout": "服务写入超时（秒）", "circuit_breaker_failure_threshold": "熔断失败阈值", "circuit_breaker_cooling_duration": "熔断冷却时长（秒）", "proxy_network_url": "网络代理地址", "proxy_request_timeout": "单次调用超时（秒）", "proxy_total_timeout": "请求总时长（秒）", "proxy_upstream_header_timeout": "上游响应头超时（秒）", "proxy_stream_idle_timeout": "流式空闲超时（秒）", "proxy_keepalive_interval": "流式保活间隔（秒）", "proxy_non_stream_keepalive_enabled": "非流式保活", "proxy_non_stream_keepalive_first_delay": "非流式首次保活等待（秒）", "proxy_non_stream_keepalive_interval": "非流式保活间隔（秒）", "proxy_max_retry": "最大重试次数", "proxy_load_balance_strategy": "分配策略", "proxy_max_body_bytes": "请求体大小限制", "proxy_max_response_bytes": "响应体大小限制", "proxy_rate_limit_enabled": "请求限流", "proxy_rate_limit_global_rps": "全局每秒请求数", "proxy_rate_limit_global_burst": "全局突发请求数", "proxy_rate_limit_token_rps": "单令牌每秒请求数", "proxy_rate_limit_token_burst": "单令牌突发请求数", "log_retention_days": "请求日志保留天数", "log_format": "运行日志格式", "log_debug_enabled": "调试模式", "model_test_prompt": "默认测试提示词", "model_test_user_agent": "测试客户端标识", "model_test_client_header_profiles": "客户端请求头档案", "notification_enabled": "通知开关", "notification_channel": "通知渠道", "notification_events": "通知事件", "notification_telegram_bot_token": "Telegram Bot Token", "notification_telegram_chat_id": "Telegram Chat ID"}
+const settingLabels: Record<string,string> = {"proxy_session_affinity_enabled": "会话粘滞", "proxy_session_affinity_ttl": "会话空闲有效期（秒）", "security_jwt_secret": "管理员登录签名密钥", "server_port": "服务端口", "server_read_timeout": "服务读取超时（秒）", "server_write_timeout": "服务写入超时（秒）", "circuit_breaker_failure_threshold": "熔断失败阈值", "circuit_breaker_cooling_duration": "熔断冷却时长（秒）", "proxy_network_url": "网络代理地址", "proxy_request_timeout": "单次调用超时（秒）", "proxy_total_timeout": "请求总时长（秒）", "proxy_upstream_header_timeout": "上游响应头超时（秒）", "proxy_stream_idle_timeout": "流式空闲超时（秒）", "proxy_keepalive_interval": "流式保活间隔（秒）", "proxy_non_stream_keepalive_enabled": "非流式保活", "proxy_non_stream_keepalive_first_delay": "非流式首次保活等待（秒）", "proxy_non_stream_keepalive_interval": "非流式保活间隔（秒）", "proxy_max_retry": "最大重试次数", "proxy_load_balance_strategy": "分配策略", "proxy_max_body_bytes": "请求体大小限制", "proxy_max_response_bytes": "响应体大小限制", "proxy_rate_limit_enabled": "请求限流", "proxy_rate_limit_global_rps": "全局每秒请求数", "proxy_rate_limit_global_burst": "全局突发请求数", "proxy_rate_limit_token_rps": "单令牌每秒请求数", "proxy_rate_limit_token_burst": "单令牌突发请求数", "log_retention_days": "请求日志保留天数", "log_format": "运行日志格式", "log_debug_enabled": "记录调用日志", "model_test_prompt": "默认测试提示词", "model_test_user_agent": "测试客户端标识", "model_test_client_header_profiles": "客户端请求头档案", "notification_enabled": "通知开关", "notification_channel": "通知渠道", "notification_events": "通知事件", "notification_telegram_bot_token": "Telegram Bot Token", "notification_telegram_chat_id": "Telegram Chat ID"}
 const application = ref<{state:string;error?:string;listen_address?:string}>({state:'applied'})
 let applicationTimer: ReturnType<typeof setTimeout> | undefined
 const applicationText = computed(() => ({applied:'已生效',pending_restart:'已保存，等待重启',failed:'配置应用失败'}[application.value.state] || application.value.state))

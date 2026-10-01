@@ -133,7 +133,7 @@
           <n-tab-pane name="upstream" :tab="`上游调用 (${full.attempts.length})`">
             <template v-if="full.attempts.length > 0">
               <div v-if="!hasAnyAttemptPayload" class="attempts-hint">
-                请求和响应头始终记录；调试模式下的正文请下载对应调用日志。
+                请求和响应头始终记录；开启“记录调用日志”后可下载完整正文和流式内容。
               </div>
               <div class="attempts">
                 <div

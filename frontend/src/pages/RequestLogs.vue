@@ -71,31 +71,12 @@
               :loading="loadingChannels"
               @update:value="handleSearch"
           />
-          <n-select v-model:value="filters.reasoningEffort" size="small" clearable tag filterable placeholder="思考程度" class="table-filter-select" :options="['none','minimal','low','medium','high','xhigh','max'].map(value=>({label:value,value}))" @update:value="handleSearch" />
-          <n-select v-model:value="filters.accessTokenID" size="small" clearable filterable placeholder="访问令牌" class="table-filter-select" :options="tokenOptions" @update:value="handleSearch" />
-          <n-select v-model:value="filters.isStream" size="small" clearable placeholder="响应类型" class="table-filter-select" :options="[{label:'流式',value:'true'},{label:'非流式',value:'false'}]" @update:value="handleSearch" />
-          <n-select v-model:value="filters.failureStage" size="small" clearable placeholder="失败阶段" class="table-filter-select" :options="[{label:'客户端取消',value:'client_cancelled'},{label:'总预算超时',value:'request_total_budget'},{label:'流式转发',value:'stream_forward'},{label:'响应读取',value:'non_stream_read'},{label:'路由失败',value:'route'}]" @update:value="handleSearch" />
-          <n-input-number v-model:value="filters.minDurationMS" size="small" :min="0" clearable placeholder="最小耗时（ms）" class="table-filter-input" @update:value="handleSearch" />
           <n-input
               v-model:value="filters.traceID"
               class="table-filter-input"
               size="small"
               clearable
               placeholder="Trace ID 前缀"
-              @keyup.enter="handleSearch"
-          >
-            <template #prefix>
-              <n-icon>
-                <SearchOutline/>
-              </n-icon>
-            </template>
-          </n-input>
-          <n-input
-              v-model:value="filters.clientIP"
-              class="table-filter-input"
-              size="small"
-              clearable
-              placeholder="客户端 IP 前缀"
               @keyup.enter="handleSearch"
           >
             <template #prefix>
@@ -154,7 +135,7 @@
 
 <script setup lang="ts">
 import {computed, h, onMounted, onUnmounted, watch, reactive, ref} from 'vue'
-import {type DataTableColumns, NAlert, NButton, NDataTable, NDatePicker, NIcon, NInput, NPagination, NSelect, NSwitch, NInputNumber, NSpace, NTag, NTooltip,} from 'naive-ui'
+import {type DataTableColumns, NAlert, NButton, NDataTable, NDatePicker, NIcon, NInput, NPagination, NSelect, NSwitch, NSpace, NTag, NTooltip,} from 'naive-ui'
 import {SearchOutline} from '@vicons/ionicons5'
 import {type RequestLog, type RequestLogListParams, requestLogService} from '@/services/requestLogService'
 import {modelApi} from '@/services/modelService'
@@ -163,7 +144,6 @@ import RequestLogDetailDrawer from '@/components/RequestLogDetailDrawer.vue'
 import {COL_WIDTH} from '@/constants/tableColumns'
 import {getErrorMessage, toastApiError} from '@/utils/error'
 import { feedback } from '@/services/feedback'
-import { tokensService } from '@/services/tokensService'
 import { useRoute, useRouter } from 'vue-router'
 
 const route = useRoute(), router = useRouter()
@@ -190,35 +170,26 @@ const retryOptions = [
 ]
 
 const modelOptions = ref<Array<{ label: string; value: string }>>([])
-const tokenOptions = ref<Array<{label:string;value:number}>>([])
 const channelOptions = ref<Array<{ label: string; value: number }>>([])
 const loadingModels = ref(false)
 const loadingChannels = ref(false)
 
 interface FilterState {
-  reasoningEffort: string | null
-  isStream: 'true' | 'false' | null
-  failureStage: string | null
-  minDurationMS: number | null
-  accessTokenID: number | null
   range: [number, number] | null
   status: 'success' | 'failed' | 'pending' | null
   hasRetry: 'true' | 'false' | null
   model: string | null
   channelID: number | null
   traceID: string
-  clientIP: string
 }
 
 const filters = reactive<FilterState>({
-  reasoningEffort:null,isStream:null,failureStage:null,minDurationMS:null,accessTokenID:null,
  range: null,
   status: null,
   hasRetry: null,
   model: null,
   channelID: null,
   traceID: '',
-  clientIP: '',
 })
 
 const pagination = reactive({
@@ -394,17 +365,11 @@ function buildQuery(): RequestLogListParams {
     q.start_at_ms = filters.range[0]
     q.end_at_ms = filters.range[1]
   }
-  if(filters.reasoningEffort)q.reasoning_effort=filters.reasoningEffort
-  if(filters.isStream)q.is_stream=filters.isStream==='true'
-  if(filters.failureStage)q.failure_stage=filters.failureStage
-  if(filters.minDurationMS)q.min_duration_ms=filters.minDurationMS
-  if(filters.accessTokenID)q.access_token_id=filters.accessTokenID
   if (filters.status) q.status = filters.status
   if (filters.hasRetry) q.has_retry = filters.hasRetry
   if (filters.model) q.model = filters.model
   if (filters.channelID) q.channel_id = filters.channelID
   if (filters.traceID.trim()) q.trace_id = filters.traceID.trim()
-  if (filters.clientIP.trim()) q.client_ip = filters.clientIP.trim()
   return q
 }
 
@@ -429,12 +394,10 @@ async function loadFilterOptions() {
   loadingModels.value = true
   loadingChannels.value = true
   try {
-    const [modelsRes, channelsRes, tokensRes] = await Promise.all([
+    const [modelsRes, channelsRes] = await Promise.all([
       modelApi.list({page: 1, page_size: 1000}).catch(() => null),
       channelApi.list({page: 1, page_size: 1000}).catch(() => null),
- tokensService.list({page:1,page_size:1000}).catch(()=>null),
     ])
-if(tokensRes)tokenOptions.value=tokensRes.items.map(token=>({label:token.name,value:token.id}))
     if (modelsRes && Array.isArray(modelsRes.items)) {
       modelOptions.value = modelsRes.items.map((m) => ({
         label: m.name,
@@ -466,8 +429,6 @@ function handleReset() {
   filters.model = null
   filters.channelID = null
   filters.traceID = ''
-  filters.clientIP = ''
- filters.reasoningEffort=null;filters.isStream=null;filters.failureStage=null;filters.minDurationMS=null;filters.accessTokenID=null
   pagination.page = 1
  handleSearch()
 }
@@ -515,12 +476,10 @@ function applyURLFilters() {
  const str=(key:string)=>typeof q[key]==='string'?q[key] as string:''
  const num=(key:string)=>{const n=Number(str(key));return Number.isFinite(n)&&n>0?n:null}
  const start=num('start_at_ms'),end=num('end_at_ms');filters.range=start&&end?[start,end]:null
- filters.model=str('model')||null;filters.channelID=num('channel_id');filters.accessTokenID=num('access_token_id')
- filters.traceID=str('trace_id');filters.clientIP=str('client_ip');filters.reasoningEffort=str('reasoning_effort')||null
- filters.failureStage=str('failure_stage')||null;filters.minDurationMS=num('min_duration_ms')
+ filters.model=str('model')||null;filters.channelID=num('channel_id')
+ filters.traceID=str('trace_id')
  filters.status=['success','failed','pending'].includes(str('status'))?str('status') as FilterState['status']:null
  filters.hasRetry=['true','false'].includes(str('has_retry'))?str('has_retry') as FilterState['hasRetry']:null
- filters.isStream=['true','false'].includes(str('is_stream'))?str('is_stream') as FilterState['isStream']:null
  pagination.page=Math.floor(num('page')||1)
  void loadLogs()
 }
@@ -539,12 +498,10 @@ onUnmounted(()=>{++listSequence;if(refreshInterval)clearInterval(refreshInterval
 
 .table-inline-search {
   display: flex;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   gap: 8px;
   margin-bottom: 12px;
   align-items: center;
-  overflow-x: auto;
-  padding-bottom: 4px;
 }
 
 .table-filter-input {

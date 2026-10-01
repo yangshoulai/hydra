@@ -35,10 +35,13 @@
   <section class="panel-card">
     <header class="panel-card__header table-toolbar"><div><h3 class="panel-card__title">客户端接入</h3><p class="panel-card__subtitle">使用兼容的 OpenAI 或 Anthropic 接口接入网关</p></div><n-button size="small" @click="copyExample">复制全部示例</n-button></header>
     <div class="panel-card__body">
-      <n-input-group>
-        <n-input v-model:value="baseURL" placeholder="网关 Base URL，例如 http://127.0.0.1:8080/v1" />
-        <n-button @click="copyBaseURL">复制地址</n-button>
-      </n-input-group>
+      <div class="client-url-field">
+        <span class="client-url-field__label">网关 Base URL <em>可修改</em></span>
+        <n-input-group>
+          <n-input v-model:value="baseURL" placeholder="网关 Base URL，例如 https://gateway.example.com/v1" />
+          <n-button @click="copyBaseURL">复制地址</n-button>
+        </n-input-group>
+      </div>
       <p class="form-hint">Codex 使用 Responses，Claude Code 使用 Messages。将访问令牌保存到 HYDRA_API_KEY 环境变量，再替换 YOUR_MODEL。</p>
       <div class="example-list">
         <article v-for="item in examples" :key="item.key" class="example-card">
@@ -50,7 +53,7 @@
   </section>
 </template>
 <script setup lang="ts">
-import { computed, h, onMounted, ref } from 'vue'
+import { computed, h, onMounted, ref, watch } from 'vue'
 import { NButton, NDataTable, NInput, NInputGroup, NSelect, useDialog, useMessage, type DataTableColumns } from 'naive-ui'
 import { apiClient } from '@/services/api'
 import { modelApi } from '@/services/modelService'
@@ -62,10 +65,11 @@ interface StorageStatus {database_bytes:number;wal_bytes:number;request_log_byte
 interface Backup {name:string;size:number;created_at:string}
 interface Route {channel_name:string;channel_model:string;weight:number;available:boolean;reasons:string[];keys:Array<{id:number;name:string;group:string;available:boolean;reason:string}>}
 const status=ref<StorageStatus|null>(null),backups=ref<Backup[]>([]),error=ref(''),creatingBackup=ref(false),diagnosing=ref(false)
-const model=ref(''),endpoint=ref('OpenAIResponses'),tokenID=ref<number|null>(null),routes=ref<Route[]|null>(null),diagnosisNote=ref('')
+const model=ref<string|null>(null),endpoint=ref('OpenAIResponses'),tokenID=ref<number|null>(null),routes=ref<Route[]|null>(null),diagnosisNote=ref('')
 const modelOptions=ref<Array<{label:string;value:string}>>([])
 const tokenOptions=ref<Array<{label:string;value:number}>>([])
-const baseURL=ref(`${location.protocol}//${location.hostname}:${props.serverPort}/v1`)
+const defaultBaseURL = location.port === '5173' ? `${location.protocol}//${location.hostname}:${props.serverPort}/v1` : `${location.origin}/v1`
+const baseURL=ref(localStorage.getItem('hydra-client-base-url') || defaultBaseURL)
 const endpointOptions=[{label:'OpenAI Responses',value:'OpenAIResponses'},{label:'OpenAI Chat Completions',value:'OpenAIChatCompletions'},{label:'Anthropic Messages',value:'AnthropicMessages'}]
 const cleanupText=computed(()=>{const job=status.value?.jobs['request-log-cleanup'];return job?`${new Date(job.finished_at).toLocaleString('zh-CN')} · ${job.success?'成功':job.error}`:'本次启动后尚未执行'})
 function size(value:number){if(value>=1024**3)return `${(value/1024**3).toFixed(2)} GiB`;if(value>=1024**2)return `${(value/1024**2).toFixed(2)} MiB`;return `${(value/1024).toFixed(1)} KiB`}
@@ -74,10 +78,12 @@ const routeColumns:DataTableColumns<Route>=[{title:'渠道',key:'channel_name',m
 async function loadStatus(){try{const [s,b]=await Promise.all([apiClient.get('/admin/api/system/status'),apiClient.get('/admin/api/system/backups')]);status.value=s.data.data;backups.value=b.data.data;error.value=''}catch(err){error.value=getErrorMessage(err,'获取存储状态失败')}}
 async function loadDiagnosisOptions(){try{const [models,tokens]=await Promise.all([modelApi.list({page:1,page_size:1000,sort_by:'name',sort_order:'asc'}),tokensService.list({page:1,page_size:1000,status:'active',sort_by:'created_at',sort_order:'desc'})]);modelOptions.value=models.items.map(item=>({label:item.name,value:item.name}));tokenOptions.value=tokens.items.map(item=>({label:`${item.name}（${item.token_preview}）`,value:item.id}))}catch{/* 选项加载失败时不阻断其它运维功能 */}}
 async function copyBaseURL(){try{await navigator.clipboard.writeText(baseURL.value);message.success('已复制网关地址')}catch{message.error('复制失败，请手动选择地址')}}
+function persistBaseURL(value:string){const normalized=value.trim();if(normalized)localStorage.setItem('hydra-client-base-url',normalized)}
+watch(baseURL, persistBaseURL)
 async function download(path:string,name:string){try{const response=await apiClient.get(path,{responseType:'blob'});const url=URL.createObjectURL(response.data);const link=document.createElement('a');link.href=url;link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}catch(err){message.error(getErrorMessage(err,'下载失败'))}}
 async function exportConfig(){await download('/admin/api/system/config-export','hydra-settings.json')}
 function createBackup(){dialog.warning({title:'创建数据库备份',content:'将生成包含渠道密钥和访问令牌的完整一致性备份，请妥善保管。',positiveText:'创建备份',negativeText:'取消',onPositiveClick:async()=>{creatingBackup.value=true;try{await apiClient.post('/admin/api/system/backups');message.success('备份已创建');await loadStatus()}catch(err){message.error(getErrorMessage(err,'创建备份失败'))}finally{creatingBackup.value=false}}})}
-async function diagnose(){if(!model.value.trim()){message.error('请填写模型名称');return}diagnosing.value=true;try{const response=await apiClient.get('/admin/api/system/route-diagnosis',{params:{model:model.value.trim(),endpoint:endpoint.value,access_token_id:tokenID.value||undefined}});routes.value=response.data.data;diagnosisNote.value=response.data.note}catch(err){message.error(getErrorMessage(err,'路由诊断失败'))}finally{diagnosing.value=false}}
+async function diagnose(){const selectedModel=model.value?.trim();if(!selectedModel){message.error('请选择模型');return}diagnosing.value=true;try{const response=await apiClient.get('/admin/api/system/route-diagnosis',{params:{model:selectedModel,endpoint:endpoint.value,access_token_id:tokenID.value||undefined}});routes.value=response.data.data;diagnosisNote.value=response.data.note}catch(err){message.error(getErrorMessage(err,'路由诊断失败'))}finally{diagnosing.value=false}}
 function quote(value:string){return `'${value.split("'").join("'\\''")}'`}
 const example=computed(()=>{const base=baseURL.value.replace(/\/$/,'');return `# 获取模型列表\ncurl ${quote(base+'/models')} \\\n  -H "Authorization: Bearer $HYDRA_API_KEY"\n\n# Codex / Responses\ncurl ${quote(base+'/responses')} \\\n  -H "Authorization: Bearer $HYDRA_API_KEY" \\\n  -H 'Content-Type: application/json' \\\n  -d '{"model":"YOUR_MODEL","input":"你好","stream":true}'\n\n# Claude Code / Messages\ncurl ${quote(base+'/messages')} \\\n  -H "x-api-key: $HYDRA_API_KEY" \\\n  -H 'anthropic-version: 2023-06-01' \\\n  -H 'Content-Type: application/json' \\\n  -d '{"model":"YOUR_MODEL","max_tokens":1024,"messages":[{"role":"user","content":"你好"}]}'`})
 const examples = computed(() => {
@@ -90,7 +96,7 @@ const examples = computed(() => {
 })
 async function copyExample(){try{await navigator.clipboard.writeText(example.value);message.success('已复制接入示例')}catch{message.error('复制失败，请手动选择示例')}}
 async function copyCommand(command: string){try{await navigator.clipboard.writeText(command);message.success('已复制命令')}catch{message.error('复制失败，请手动选择命令')}}
-onMounted(()=>{void loadStatus();void loadDiagnosisOptions()})
+onMounted(()=>{void loadStatus();void loadDiagnosisOptions();persistBaseURL(baseURL.value)})
 </script>
 <style scoped>
 .storage-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;font-size:13px}
@@ -105,6 +111,9 @@ onMounted(()=>{void loadStatus();void loadDiagnosisOptions()})
 .example-card__head > div { display:flex; flex-direction:column; gap:2px; min-width:0; }
 .example-card__head strong { font-size:13px; font-weight:650; }
 .example-card__head span { color:var(--hydra-text-tertiary); font-size:11px; }
+.client-url-field { display:grid; gap:6px; }
+.client-url-field__label { color:var(--hydra-text-secondary); font-size:12px; font-weight:600; }
+.client-url-field__label em { margin-left:6px; color:var(--hydra-text-tertiary); font-size:11px; font-style:normal; font-weight:400; }
 pre { margin:0; padding:12px; color:#262626; font:12px/1.7 ui-monospace,SFMono-Regular,Menlo,monospace; white-space:pre-wrap; overflow-wrap:anywhere; }
 @media(max-width:720px){.storage-grid,.tools-controls {grid-template-columns:1fr}}
 </style>

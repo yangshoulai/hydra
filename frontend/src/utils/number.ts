@@ -13,7 +13,8 @@ export function formatCompactNumber(value: number): string {
 
   for (const unit of units) {
     if (absValue >= unit.value) {
-      return `${sign}${(absValue / unit.value).toFixed(2)}${unit.symbol}`
+      const compact = (absValue / unit.value).toFixed(absValue / unit.value >= 100 ? 0 : 1)
+      return `${sign}${Number(compact).toString()}${unit.symbol}`
     }
   }
 
