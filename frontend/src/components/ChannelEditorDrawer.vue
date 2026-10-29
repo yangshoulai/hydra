@@ -63,7 +63,7 @@
           <header class="panel-card__header">
             <h3 class="panel-card__title">渠道密钥</h3>
             <n-space size="small">
-              <n-button v-if="isEdit" size="small" type="info" :loading="testing" @click="handleBatchTestKeys">
+              <n-button v-if="isEdit" size="small" secondary :loading="testing" @click="handleBatchTestKeys">
                 批量测试
               </n-button>
               <n-tooltip>

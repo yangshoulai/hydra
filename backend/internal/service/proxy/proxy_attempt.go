@@ -133,6 +133,7 @@ func (ps *ProxyService) attemptOnce(c *gin.Context, proxyCtx *ProxyContext, rout
 		if attempt.Usage == nil {
 			attempt.Usage = endpoint.ParseUsage(proxyCtx.Endpoint.GetType(), "", false)
 		}
+		attempt.CostUSD = ps.estimateCost(c.Request.Context(), attempt.Model, attempt.Usage)
 		ps.rememberResponse(c, proxyCtx, attempt)
 		if proxyCtx.SuppressLogging {
 			return
@@ -143,6 +144,7 @@ func (ps *ProxyService) attemptOnce(c *gin.Context, proxyCtx *ProxyContext, rout
 			ChannelID: attempt.ChannelID, ChannelName: attempt.ChannelName, KeyID: attempt.KeyID, ModelConfigID: attempt.ModelConfigID,
 			Model: attempt.Model, RequestModel: attempt.ChannelModel, ResponseModel: attempt.ResponseModel, ServiceTier: attempt.ServiceTier,
 			Success: attempt.Success, StatusCode: attempt.UpstreamStatusCode, FailureStage: attempt.FailureStage, Usage: *attempt.Usage,
+			CostUSD: attempt.CostUSD,
 		})
 	}()
 

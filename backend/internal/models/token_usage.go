@@ -28,4 +28,6 @@ type RequestUsageRecord struct {
 	StatusCode      int        `json:"status_code"`
 	FailureStage    string     `json:"failure_stage"`
 	Usage           TokenUsage `gorm:"embedded" json:"usage"`
+	// CostUSD 按写入时的模型价格估算的费用（美元），价格或用量未知时为空
+	CostUSD *float64 `gorm:"column:cost_usd" json:"cost_usd"`
 }

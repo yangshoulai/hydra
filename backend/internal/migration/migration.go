@@ -19,8 +19,9 @@ func RunMigrations(db *gorm.DB) error {
 		return fmt.Errorf("重命名历史权重字段失败: %w", err)
 	}
 
+	modelsUpgradeNeeded := db.Migrator().HasTable(&models.Model{}) && !db.Migrator().HasColumn(&models.Model{}, "vendor")
+
 	if err := db.AutoMigrate(
-		&models.Provider{},
 		&models.AdminUser{},
 		&models.AccessToken{},
 		&models.SystemSetting{},
@@ -30,6 +31,7 @@ func RunMigrations(db *gorm.DB) error {
 		&models.ChannelModelConfig{},
 		&models.ChannelModelConfigEndpointType{},
 		&models.Model{},
+		&models.ModelCatalogEntry{},
 		&models.RequestLog{},
 		&models.RequestLogDetail{},
 		&models.RequestLogAttempt{},
@@ -44,16 +46,14 @@ func RunMigrations(db *gorm.DB) error {
 	if err := migrateGeminiEndpointTypes(db); err != nil {
 		return fmt.Errorf("移除 Gemini 端点配置失败: %w", err)
 	}
-	if err := db.Model(&models.Provider{}).Where("id = ? AND remark = ?", "google", "Gemini 系列模型").Update("remark", "Google 模型").Error; err != nil {
-		return fmt.Errorf("更新 Google 厂商说明失败: %w", err)
+	if modelsUpgradeNeeded {
+		if err := migrateModelVendors(db); err != nil {
+			return fmt.Errorf("迁移模型厂商字段失败: %w", err)
+		}
 	}
 
 	if err := seedDefaultAdmin(db); err != nil {
 		return fmt.Errorf("初始化默认管理员失败: %w", err)
-	}
-
-	if err := seedDefaultProviders(db); err != nil {
-		return fmt.Errorf("初始化默认厂商失败: %w", err)
 	}
 
 	return markUsageUpgrade(db)
@@ -174,27 +174,30 @@ func seedDefaultAdmin(db *gorm.DB) error {
 	}).Error
 }
 
-func seedDefaultProviders(db *gorm.DB) error {
-	var count int64
-	if err := db.Model(&models.Provider{}).Count(&count).Error; err != nil {
-		return err
-	}
-	if count > 0 {
-		return nil
-	}
+// legacyVendorAliases 旧版内置厂商 ID 与模型库厂商标识的对应关系
+var legacyVendorAliases = map[string]string{
+	"zai":      "zhipuai",
+	"moonshot": "moonshotai",
+}
 
-	now := time.Now()
-	providers := []models.Provider{
-		{ID: "openai", Name: "OpenAI", Icon: "https://models.dev/logos/openai.svg", Remark: "GPT 系列模型", CreatedAt: now, UpdatedAt: now},
-		{ID: "anthropic", Name: "Anthropic", Icon: "https://models.dev/logos/anthropic.svg", Remark: "Claude 系列模型", CreatedAt: now, UpdatedAt: now},
-		{ID: "google", Name: "Google", Icon: "https://models.dev/logos/google.svg", Remark: "Google 模型", CreatedAt: now, UpdatedAt: now},
-		{ID: "xai", Name: "xAI", Icon: "https://models.dev/logos/xai.svg", Remark: "Grok 系列模型", CreatedAt: now, UpdatedAt: now},
-		{ID: "mistral", Name: "Mistral AI", Icon: "https://models.dev/logos/mistral.svg", Remark: "Mistral 系列模型", CreatedAt: now, UpdatedAt: now},
-		{ID: "deepseek", Name: "DeepSeek", Icon: "https://models.dev/logos/deepseek.svg", Remark: "DeepSeek 系列模型", CreatedAt: now, UpdatedAt: now},
-		{ID: "alibaba", Name: "Alibaba Cloud", Icon: "https://models.dev/logos/alibaba.svg", Remark: "通义千问系列模型", CreatedAt: now, UpdatedAt: now},
-		{ID: "zai", Name: "Zhipu AI", Icon: "https://models.dev/logos/zai.svg", Remark: "GLM 系列模型", CreatedAt: now, UpdatedAt: now},
-		{ID: "moonshot", Name: "Moonshot AI", Icon: "https://models.dev/logos/moonshotai.svg", Remark: "Kimi 系列模型", CreatedAt: now, UpdatedAt: now},
-	}
-
-	return db.Create(&providers).Error
+// migrateModelVendors 将旧版 provider_id 迁移为 vendor，并为已有模型开启自动同步。
+//
+// 旧 providers 表与 provider_id 列保留不删，便于回滚。
+func migrateModelVendors(db *gorm.DB) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		if tx.Migrator().HasColumn(&models.Model{}, "provider_id") {
+			if err := tx.Exec("UPDATE models SET vendor = LOWER(TRIM(provider_id)) WHERE provider_id IS NOT NULL AND TRIM(provider_id) <> ''").Error; err != nil {
+				return err
+			}
+			for legacy, vendor := range legacyVendorAliases {
+				if err := tx.Model(&models.Model{}).Where("vendor = ?", legacy).Update("vendor", vendor).Error; err != nil {
+					return err
+				}
+			}
+		}
+		return tx.Model(&models.Model{}).Where("1 = 1").Updates(map[string]any{
+			"auto_sync": true,
+			"source":    models.ModelSourceManual,
+		}).Error
+	})
 }

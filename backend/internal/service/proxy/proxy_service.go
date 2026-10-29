@@ -17,6 +17,7 @@ import (
 	configService "github.com/yangshoulai/hydra/internal/service/config"
 	loggerService "github.com/yangshoulai/hydra/internal/service/logger"
 	"github.com/yangshoulai/hydra/internal/service/metrics"
+	"github.com/yangshoulai/hydra/internal/service/pricing"
 	"github.com/yangshoulai/hydra/internal/service/requestlogfile"
 )
 
@@ -74,6 +75,7 @@ type ProxyService struct {
 	runtimeMetrics    *metrics.RuntimeMetrics
 
 	tokenUsageRecorder *TokenUsageRecorder
+	priceBook          *pricing.Book
 	requestLogRecorder *RequestLogRecorder
 	attemptLogStore    requestlogfile.Store
 
@@ -181,7 +183,18 @@ func (ps *ProxyService) Close() {
 }
 
 func (ps *ProxyService) SetAttemptLogStore(store requestlogfile.Store) { ps.attemptLogStore = store }
-func (ps *ProxyService) AttemptLogStore() requestlogfile.Store         { return ps.attemptLogStore }
+
+// SetPriceBook 设置模型价格表，用于估算每次调用的费用
+func (ps *ProxyService) SetPriceBook(book *pricing.Book) { ps.priceBook = book }
+
+// estimateCost 按统一模型价格估算费用，价格表未设置或未知时返回 nil
+func (ps *ProxyService) estimateCost(ctx context.Context, model string, usage *models.TokenUsage) *float64 {
+	if ps.priceBook == nil {
+		return nil
+	}
+	return ps.priceBook.Cost(ctx, model, usage)
+}
+func (ps *ProxyService) AttemptLogStore() requestlogfile.Store { return ps.attemptLogStore }
 
 // RequestLogMiddleware 在鉴权后、限流前建立 Pending 记录。
 func (ps *ProxyService) RequestLogMiddleware() gin.HandlerFunc {

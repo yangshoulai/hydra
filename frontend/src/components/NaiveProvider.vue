@@ -56,7 +56,11 @@ const themeOverrides: GlobalThemeOverrides = {
     warningColorHover: '#262626',
     warningColorPressed: '#111111',
     warningColorSuppl: '#404040',
-    errorColor: '#1f1f1f',
+    // 破坏性操作保留克制的红色，避免与主操作的黑色混淆
+    errorColor: '#c4372c',
+    errorColorHover: '#d84c40',
+    errorColorPressed: '#a52b21',
+    errorColorSuppl: '#c4372c',
     infoColor: '#262626',
     infoColorHover: '#111111',
     infoColorPressed: '#000000',

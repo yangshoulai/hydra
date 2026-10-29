@@ -24,7 +24,6 @@ func RegisterRoutes(
 	syncService := services.SyncService
 	dashboardService := services.DashboardService
 	modelService := services.ModelService
-	providerService := services.ProviderService
 	settingService := services.SettingService
 	notificationSvc := services.NotificationService
 	circuitManager := services.CircuitManager
@@ -34,12 +33,11 @@ func RegisterRoutes(
 	channelHandler := NewChannelHandler(repos.ChannelRepo, repos.ModelConfigRepo, repos.ChannelKeyRepo, db, logger, circuitManager)
 	channelKeyHandler := NewChannelKeyHandler(repos.ChannelKeyRepo, repos.ChannelRepo, healthCheckService, circuitManager, logger)
 	modelConfigHandler := NewChannelModelHandler(repos.ModelConfigRepo, repos.ChannelRepo, logger, circuitManager)
-	modelSyncHandler := NewModelSyncHandler(syncService, repos.ModelConfigRepo, settingService, services.ProxyService.GetHTTPClient(), db, logger)
+	modelSyncHandler := NewModelSyncHandler(syncService, services.ModelTestService, logger)
 	dashboardHandler := NewDashboardHandler(dashboardService)
 	settingsHandler := NewSettingsHandler(logger, repos.SystemSettingRepo, settingService, notificationSvc)
 	tokensHandler := NewTokensHandler(logger, repos.AccessTokenRepo)
-	modelHandler := NewModelHandler(modelService, logger)
-	providerHandler := NewProviderHandler(providerService, logger)
+	modelHandler := NewModelHandler(modelService, services.ModelCatalogService, repos.ModelCatalogRepo, logger)
 	endpointHandler := NewEndpointHandler()
 	requestLogHandler := NewRequestLogHandler(repos.RequestLogRepo, logger, services.ProxyService.AttemptLogStore())
 
@@ -75,7 +73,6 @@ func RegisterRoutes(
 			settingsHandler.RegisterRoutes(protected)
 			tokensHandler.RegisterRoutes(protected)
 			modelHandler.RegisterRoutes(protected)
-			providerHandler.RegisterRoutes(protected)
 			requestLogHandler.RegisterRoutes(protected)
 			NewSystemToolsHandler(components).RegisterRoutes(protected)
 		}

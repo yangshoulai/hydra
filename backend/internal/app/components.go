@@ -5,10 +5,14 @@ import (
 
 	"github.com/yangshoulai/hydra/internal/repository"
 	adminService "github.com/yangshoulai/hydra/internal/service/admin"
+	availabilityService "github.com/yangshoulai/hydra/internal/service/availability"
 	"github.com/yangshoulai/hydra/internal/service/circuit"
 	configService "github.com/yangshoulai/hydra/internal/service/config"
+	modelcatalogService "github.com/yangshoulai/hydra/internal/service/modelcatalog"
 	modelsyncService "github.com/yangshoulai/hydra/internal/service/modelsync"
+	modeltestService "github.com/yangshoulai/hydra/internal/service/modeltest"
 	notificationService "github.com/yangshoulai/hydra/internal/service/notification"
+	pricingService "github.com/yangshoulai/hydra/internal/service/pricing"
 	proxyService "github.com/yangshoulai/hydra/internal/service/proxy"
 	schedulerService "github.com/yangshoulai/hydra/internal/service/scheduler"
 	"gorm.io/gorm"
@@ -23,7 +27,7 @@ type Repositories struct {
 	ModelConfigRepo   *repository.ChannelModelConfigRepository
 	SystemSettingRepo *repository.SystemSettingRepository
 	ModelRepo         *repository.ModelRepository
-	ProviderRepo      *repository.ProviderRepository
+	ModelCatalogRepo  *repository.ModelCatalogRepository
 	RequestLogRepo    *repository.RequestLogRepository
 }
 
@@ -40,7 +44,10 @@ type Services struct {
 	SyncService         *modelsyncService.SyncService
 	DashboardService    *adminService.DashboardService
 	ModelService        *adminService.ModelService
-	ProviderService     *adminService.ProviderService
+	ModelCatalogService *modelcatalogService.Service
+	ModelTestService    *modeltestService.Service
+	AvailabilityService *availabilityService.Service
+	PriceBook           *pricingService.Book
 	CircuitProbeHandler *circuit.ProbeHandler
 }
 

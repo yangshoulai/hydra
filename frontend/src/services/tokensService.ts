@@ -11,6 +11,7 @@ export interface Token {
   expires_at?: string
   prompt_tokens: number
   completion_tokens: number
+  cost_usd: number
   allowed_models: string[]
 }
 

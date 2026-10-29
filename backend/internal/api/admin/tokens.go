@@ -43,6 +43,7 @@ type TokenListResponse struct {
 	ExpiresAt        *string  `json:"expires_at,omitempty"` // 过期时间
 	PromptTokens     int64    `json:"prompt_tokens"`
 	CompletionTokens int64    `json:"completion_tokens"`
+	CostUSD          float64  `json:"cost_usd"`
 	AllowedModels    []string `json:"allowed_models"`
 }
 
@@ -171,6 +172,7 @@ func (h *TokensHandler) GetTokens(c *gin.Context) {
 			ExpiresAt:        expiresAt,
 			PromptTokens:     token.PromptTokens,
 			CompletionTokens: token.CompletionTokens,
+			CostUSD:          token.CostUSD,
 			AllowedModels:    []string(token.AllowedModels),
 		})
 	}

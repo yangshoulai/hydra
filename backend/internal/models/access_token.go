@@ -123,6 +123,8 @@ type AccessToken struct {
 	// Token 统计
 	PromptTokens     int64 `gorm:"not null;default:0" json:"prompt_tokens"`
 	CompletionTokens int64 `gorm:"not null;default:0" json:"completion_tokens"`
+	// CostUSD 累计估算费用（美元），仅统计价格与用量均已知的调用
+	CostUSD float64 `gorm:"column:cost_usd;not null;default:0" json:"cost_usd"`
 }
 
 // TableName 指定表名

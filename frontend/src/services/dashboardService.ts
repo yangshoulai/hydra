@@ -59,6 +59,13 @@ export interface ModelDetailInfo {
   success_rate: number
 }
 
+export interface CostSummary {
+  cost_usd: number
+  known_attempts: number
+  unknown_attempts: number
+  known_requests: number
+}
+
 export interface DashboardMetrics {
   qps: number
   current_qps: number
@@ -74,6 +81,8 @@ export interface DashboardMetrics {
   active_channels: number
   total_prompt_tokens: number
   total_completion_tokens: number
+  /** 近 24 小时估算费用（含重试尝试） */
+  cost: CostSummary
   generated_at: string
   success_rate: number
 }
@@ -158,6 +167,8 @@ export interface ModelUsageDay {
  cache_read_known_requests:number
  cache_write_known_requests:number
  reasoning_known_requests:number
+ cost_usd:number
+ cost_known_requests:number
 }
 export interface ModelUsageTrend {
  dates:string[]

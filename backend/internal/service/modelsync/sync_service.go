@@ -26,6 +26,7 @@ type SyncService struct {
 	settingService  *configservice.SettingService
 	diffCalculator  *DiffCalculator
 	httpClient      *upstreamhttp.HTTPClient
+	breakerRemover  BreakerRemover
 }
 
 // NewSyncService 创建模型同步服务

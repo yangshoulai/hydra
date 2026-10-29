@@ -9,22 +9,7 @@
 
     <section class="panel-card">
       <header class="panel-card__header table-toolbar">
-        <div class="table-toolbar__title">
-          <h3 class="panel-card__title">访问令牌</h3>
-        </div>
-        <div class="table-toolbar__actions">
-          <n-button size="small" type="primary" @click="showCreateDialog = true">
-            <template #icon>
-              <n-icon>
-                <AddOutline />
-              </n-icon>
-            </template>
-            新建令牌
-          </n-button>
-        </div>
-      </header>
-      <div class="panel-card__body">
-        <div class="table-inline-search">
+        <div class="table-toolbar__filters">
           <n-input
             v-model:value="filters.name"
             class="table-filter-input"
@@ -47,10 +32,21 @@
             placeholder="状态"
             :options="statusOptions"
           />
-          <n-button size="small" type="primary" @click="handleSearch">查询</n-button>
+          <n-button size="small" type="primary" secondary @click="handleSearch">查询</n-button>
           <n-button size="small" quaternary @click="handleReset">重置</n-button>
         </div>
-
+        <div class="table-toolbar__actions">
+          <n-button size="small" type="primary" @click="showCreateDialog = true">
+            <template #icon>
+              <n-icon>
+                <AddOutline />
+              </n-icon>
+            </template>
+            新建令牌
+          </n-button>
+        </div>
+      </header>
+      <div class="panel-card__body">
         <n-data-table
           :columns="columns"
           :data="tokens"
@@ -58,12 +54,12 @@
           :locale="tableLocale"
           :pagination="false"
           :single-line="false"
-          :scroll-x="1720"
+          :scroll-x="1830"
           :row-key="(row: Token) => row.id"
           @update:sorter="handleSorterChange"
         />
 
-        <div style="display: flex; justify-content: flex-end; margin-top: 16px">
+        <div class="table-pagination">
           <n-pagination
             :page="pagination.page"
             :on-update-page="pagination.onChange"
@@ -235,7 +231,7 @@ import {
 import { tokensService, type CreateTokenResponse, type Token, type TokenListParams } from '@/services/tokensService'
 import { modelApi } from '@/services/modelService'
 import { toastApiError } from '@/utils/error'
-import { formatCompactNumber } from '@/utils/number'
+import { formatCompactNumber, formatUSD } from '@/utils/number'
 
 const dialog = useDialog()
 const message = useMessage()
@@ -472,6 +468,13 @@ const columns = computed<DataTableColumns<Token>>(() => [
     render: (row) => `${formatCompactNumber(row.prompt_tokens)} / ${formatCompactNumber(row.completion_tokens)}`,
   },
   {
+    title: '估算费用',
+    key: 'cost_usd',
+    width: 110,
+    align: 'right',
+    render: (row) => formatUSD(row.cost_usd ?? 0),
+  },
+  {
     title: '状态',
     key: 'status',
     width: 120,
@@ -517,7 +520,7 @@ const columns = computed<DataTableColumns<Token>>(() => [
     sortable: true,
     sorter: 'default',
     sortOrder: getSortOrder('last_used_at'),
-    render: (row) => row.last_used_at || '-',
+    render: (row) => row.last_used_at || '',
   },
   {
     title: '操作',
@@ -788,12 +791,6 @@ onMounted(() => {
 </script>
 
 <style scoped>
-.table-toolbar__actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-left: auto;
-}
 
 .form-stack {
   width: 100%;

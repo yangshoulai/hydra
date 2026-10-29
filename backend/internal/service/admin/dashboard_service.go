@@ -7,7 +7,9 @@ import (
 	"sort"
 	"time"
 
+	"github.com/yangshoulai/hydra/internal/models"
 	"github.com/yangshoulai/hydra/internal/repository"
+	"github.com/yangshoulai/hydra/internal/service/availability"
 	"github.com/yangshoulai/hydra/internal/service/circuit"
 	"github.com/yangshoulai/hydra/internal/service/config"
 	metricsService "github.com/yangshoulai/hydra/internal/service/metrics"
@@ -25,7 +27,11 @@ type DashboardService struct {
 	requestLogRepo  *repository.RequestLogRepository
 	circuitManager  *circuit.CircuitManager
 	runtimeMetrics  *metricsService.RuntimeMetrics
+	availability    *availability.Service
 }
+
+// SetAvailability 设置模型可用性服务；未设置时按启用的渠道模型配置统计
+func (s *DashboardService) SetAvailability(svc *availability.Service) { s.availability = svc }
 
 // NewDashboardService 创建仪表盘服务
 func NewDashboardService(
@@ -117,6 +123,7 @@ type DashboardMetrics struct {
 	TotalKeys             int                    `json:"total_keys"`
 	TotalPromptTokens     int64                  `json:"total_prompt_tokens"`
 	TotalCompletionTokens int64                  `json:"total_completion_tokens"`
+	Cost                  repository.CostSummary `json:"cost"`
 	ModelStats            *ModelStats            `json:"model_stats"`
 	QPSTrend              []QPSDataPoint         `json:"qps_trend"`
 	ChannelHealthList     []ChannelHealthMetrics `json:"channel_health_list"`
@@ -153,6 +160,11 @@ func (s *DashboardService) GetMetricsWithQPSRange(ctx context.Context, qpsRange 
 
 	successRateStats := toSuccessRateStats(logSnapshot.Summary)
 
+	cost, err := s.requestLogRepo.SumUsageCost(ctx, now.UTC().Add(-dashboardStatsWindow))
+	if err != nil {
+		return nil, err
+	}
+
 	return &DashboardMetrics{
 		QPS:                   runtimeSnapshot.CurrentQPS,
 		CurrentQPS:            runtimeSnapshot.CurrentQPS,
@@ -167,6 +179,7 @@ func (s *DashboardService) GetMetricsWithQPSRange(ctx context.Context, qpsRange 
 		TotalKeys:             overallHealth.TotalKeys,
 		TotalPromptTokens:     logSnapshot.Summary.TotalPromptTokens,
 		TotalCompletionTokens: logSnapshot.Summary.TotalCompletionTokens,
+		Cost:                  *cost,
 		ModelStats:            modelStats,
 		QPSTrend:              logSnapshot.QPSTrend,
 		ChannelHealthList:     channelStats,
@@ -396,7 +409,13 @@ func (s *DashboardService) buildModelStats(ctx context.Context, logSnapshot *das
 		ModelList:       make([]ModelDetailInfo, 0),
 	}
 
-	activeModels, err := s.modelRepo.ListWithActiveChannelConfigs(ctx)
+	var activeModels []models.Model
+	var err error
+	if s.availability != nil {
+		activeModels, err = s.availability.AvailableModels(ctx, "")
+	} else {
+		activeModels, err = s.modelRepo.ListWithActiveChannelConfigs(ctx)
+	}
 	if err != nil {
 		return nil, err
 	}

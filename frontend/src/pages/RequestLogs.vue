@@ -9,97 +9,93 @@
 
     <section class="panel-card">
       <header class="panel-card__header table-toolbar">
-        <div class="table-toolbar__title">
-          <h3 class="panel-card__title">请求日志</h3>
-          <span class="panel-card__subtitle">记录每一次代理请求；调试报文可在请求详情中下载</span>
+        <div class="table-toolbar__filters">
+          <n-date-picker
+            v-model:value="filters.range"
+            type="datetimerange"
+            clearable
+            size="small"
+            class="log-range-picker"
+            :time-picker-props="{ format: 'HH:mm:ss' }"
+            @update:value="handleSearch"
+          />
+          <n-select
+            v-model:value="filters.status"
+            class="table-filter-select log-filter"
+            size="small"
+            clearable
+            placeholder="状态"
+            :options="statusOptions"
+            @update:value="handleSearch"
+          />
+          <n-select
+            v-model:value="filters.hasRetry"
+            class="table-filter-select log-filter"
+            size="small"
+            clearable
+            placeholder="是否有重试"
+            :options="retryOptions"
+            @update:value="handleSearch"
+          />
+          <n-select
+            v-model:value="filters.model"
+            class="table-filter-select log-filter"
+            size="small"
+            clearable
+            filterable
+            placeholder="模型"
+            :options="modelOptions"
+            :loading="loadingModels"
+            @update:value="handleSearch"
+          />
+          <n-select
+            v-model:value="filters.channelID"
+            class="table-filter-select log-filter"
+            size="small"
+            clearable
+            filterable
+            placeholder="渠道"
+            :options="channelOptions"
+            :loading="loadingChannels"
+            @update:value="handleSearch"
+          />
+          <n-input
+            v-model:value="filters.traceID"
+            class="table-filter-input log-trace-filter"
+            size="small"
+            clearable
+            placeholder="Trace ID 前缀"
+            @keyup.enter="handleSearch"
+          >
+            <template #prefix>
+              <n-icon>
+                <SearchOutline />
+              </n-icon>
+            </template>
+          </n-input>
+          <n-button size="small" type="primary" secondary @click="handleSearch">查询</n-button>
+          <n-button size="small" quaternary @click="handleReset">重置</n-button>
         </div>
         <div class="table-toolbar__actions">
-          <n-switch v-model:value="autoRefresh" size="small" aria-label="自动刷新日志" /><span class="selection-summary">自动刷新</span>
-          <n-button size="small" type="error" secondary :loading="deleting" @click="handleDeleteAll">删除全部</n-button>
- <n-button size="small" @click="handleReset">重置</n-button>
-          <n-button size="small" type="primary" @click="handleSearch">刷新</n-button>
+          <label class="inline-switch">
+            <n-switch v-model:value="autoRefresh" size="small" aria-label="自动刷新日志" />
+            <span>自动刷新</span>
+          </label>
+          <n-button
+            size="small"
+            type="error"
+            secondary
+            :disabled="checkedRowKeys.length === 0"
+            :loading="deleting"
+            @click="handleDeleteSelected"
+          >
+            删除已选{{ checkedRowKeys.length ? `（${checkedRowKeys.length}）` : '' }}
+          </n-button>
+          <n-button size="small" type="error" quaternary :loading="deleting" @click="handleDeleteAll">删除全部</n-button>
         </div>
       </header>
 
       <div class="panel-card__body">
-        <div class="table-inline-search">
-          <n-date-picker
-              v-model:value="filters.range"
-              type="datetimerange"
-              clearable
-              size="small"
-              style="width: 340px"
-              :time-picker-props="{ format: 'HH:mm:ss' }"
-              @update:value="handleSearch"
-          />
-          <n-select
-              v-model:value="filters.status"
-              class="table-filter-select"
-              size="small"
-              clearable
-              placeholder="状态"
-              :options="statusOptions"
-              @update:value="handleSearch"
-          />
-          <n-select
-              v-model:value="filters.hasRetry"
-              class="table-filter-select"
-              size="small"
-              clearable
-              placeholder="是否有重试"
-              :options="retryOptions"
-              @update:value="handleSearch"
-          />
-          <n-select
-              v-model:value="filters.model"
-              class="table-filter-select"
-              size="small"
-              clearable
-              filterable
-              placeholder="模型"
-              :options="modelOptions"
-              :loading="loadingModels"
-              @update:value="handleSearch"
-          />
-          <n-select
-              v-model:value="filters.channelID"
-              class="table-filter-select"
-              size="small"
-              clearable
-              filterable
-              placeholder="渠道"
-              :options="channelOptions"
-              :loading="loadingChannels"
-              @update:value="handleSearch"
-          />
-          <n-input
-              v-model:value="filters.traceID"
-              class="table-filter-input"
-              size="small"
-              clearable
-              placeholder="Trace ID 前缀"
-              @keyup.enter="handleSearch"
-          >
-            <template #prefix>
-              <n-icon>
-                <SearchOutline/>
-              </n-icon>
-            </template>
-          </n-input>
-          <n-button size="small" type="primary" @click="handleSearch">查询</n-button>
-          <n-button
-              size="small"
-              type="error"
-              secondary
-              :disabled="checkedRowKeys.length === 0"
-              :loading="deleting"
-              @click="handleDeleteSelected"
-          >
-            删除已选
-          </n-button>
-          <span v-if="checkedRowKeys.length > 0" class="selection-summary">已选择 {{ checkedRowKeys.length }} 条</span>
-        </div>
-
         <n-data-table
             :columns="columns"
             :data="logs"
@@ -107,13 +103,13 @@
             :locale="tableLocale"
             :pagination="false"
             :single-line="false"
-            :scroll-x="1620"
+            :scroll-x="1710"
             :row-key="(row: RequestLog) => row.id"
             v-model:checked-row-keys="checkedRowKeys"
             :row-props="rowProps"
         />
 
-        <div style="display: flex; justify-content: flex-end; margin-top: 16px">
+        <div class="table-pagination">
           <n-pagination
               :page="pagination.page"
               :on-update-page="pagination.onChange"
@@ -143,6 +139,7 @@ import {modelApi} from '@/services/modelService'
 import {channelApi} from '@/services/channelService'
 import RequestLogDetailDrawer from '@/components/RequestLogDetailDrawer.vue'
 import {COL_WIDTH} from '@/constants/tableColumns'
+import {formatUSD} from '@/utils/number'
 import {getErrorMessage, toastApiError} from '@/utils/error'
 import { feedback } from '@/services/feedback'
 import { useRoute, useRouter } from 'vue-router'
@@ -215,11 +212,21 @@ const tableLocale = computed(() => ({
 }))
 
 function formatTime(s: string): string {
-  if (!s) return '-'
+  if (!s) return ''
   const d = new Date(s)
   if (isNaN(d.getTime())) return s
   const p = (n: number) => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+}
+
+// 输入 / 输出 Token：两侧都未知时留空，只知道一侧时标明是哪一侧
+function formatTokenPair(row: RequestLog): string {
+  const input = row.usage ? row.usage.input_tokens : row.prompt_tokens
+  const output = row.usage ? row.usage.output_tokens : row.completion_tokens
+  const fmt = (n: number) => n.toLocaleString('en-US')
+  if (input == null && output == null) return ''
+  if (input != null && output != null) return `${fmt(input)} / ${fmt(output)}`
+  return input != null ? `输入 ${fmt(input)}` : `输出 ${fmt(output as number)}`
 }
 
 function formatDuration(ms: number): string {
@@ -235,12 +242,12 @@ function renderStatusResult(row: RequestLog) {
     return h(NTag, { type: 'warning', bordered: false, size: 'small' }, { default: () => '已中断' })
   }
   const type = row.success ? 'success' : row.status_code === 499 ? 'warning' : 'error'
-  const code = row.status_code || (row.success ? 200 : '—')
+  const code = row.status_code || (row.success ? 200 : 0)
   const label = row.success ? '成功' : row.status_code === 499 ? '客户端取消' : '失败'
   return h(
       NTag,
       {type, bordered: false, size: 'small', class: 'status-tag'},
-      {default: () => `${code} · ${label}`},
+      {default: () => (code ? `${code} · ${label}` : label)},
   )
 }
 
@@ -288,19 +295,26 @@ const columns = computed<DataTableColumns<RequestLog>>(() => [
   },
   {title: '模型', key: 'model', width: COL_WIDTH.model, fixed: 'left', ellipsis: {tooltip: true}},
   {
+    title: '费用',
+    key: 'cost_usd',
+    width: 90,
+    align: 'right',
+    render: (row) => formatUSD(row.cost_usd),
+  },
+  {
     title: '思考程度',
     key: 'reasoning_effort',
     width: 110,
     align: 'center',
     ellipsis: {tooltip: true},
-    render: (row) => row.reasoning_effort || '—',
+    render: (row) => row.reasoning_effort || '',
   },
   {
     title: '渠道',
     key: 'final_channel_name',
     width: COL_WIDTH.channel,
     ellipsis: {tooltip: true},
-    render: (row) => row.final_channel_name || '—',
+    render: (row) => (row.final_channel_name && row.final_channel_name !== '-' ? row.final_channel_name : ''),
   },
   {title: '流式', key: 'is_stream', width: COL_WIDTH.stream, align: 'center', render: renderStreamType},
   {title: '状态', key: 'status_code', width: 130, render: renderStatusResult, align: 'center'},
@@ -325,7 +339,7 @@ const columns = computed<DataTableColumns<RequestLog>>(() => [
     title: 'Tokens',
     key: 'tokens',
     width: COL_WIDTH.tokens,
-    render: (row) => row.usage ? `${row.usage.input_tokens?.toLocaleString('en-US') ?? '—'} / ${row.usage.output_tokens?.toLocaleString('en-US') ?? '—'}` : `${row.prompt_tokens.toLocaleString('en-US')} / ${row.completion_tokens.toLocaleString('en-US')}`,
+    render: (row) => formatTokenPair(row),
     align: 'right',
   },
   {
@@ -333,7 +347,7 @@ const columns = computed<DataTableColumns<RequestLog>>(() => [
     key: 'client_ip',
     width: 140,
     ellipsis: {tooltip: true},
-    render: (row) => row.client_ip || '—',
+    render: (row) => row.client_ip || '',
   },
   {
     title: '操作',
@@ -551,36 +565,19 @@ onUnmounted(()=>{++listSequence;if(refreshInterval)clearInterval(refreshInterval
 </script>
 
 <style scoped>
-.panel-card__subtitle {
-  display: block;
-  margin-top: 2px;
-  font-size: 12px;
-  color: var(--n-text-color-3, #888);
+.log-range-picker {
+  width: 310px;
+  flex: 0 0 310px;
 }
 
-.table-inline-search {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 12px;
-  align-items: center;
+.log-trace-filter {
+  width: 168px !important;
+  flex: 0 0 168px;
 }
 
-.table-filter-input {
-  width: 150px;
-  flex: 0 0 auto;
-}
-
-.table-filter-select {
-  width: 128px;
-  flex: 0 0 auto;
-}
-
-.table-inline-search > .n-date-picker { flex: 0 0 260px; }
-.table-inline-search > .n-button { flex: 0 0 auto; }
-
-.selection-summary {
-  font-size: 12px;
-  color: var(--hydra-text-tertiary);
+/* 日志筛选项较多，收窄以减少换行 */
+.log-filter {
+  width: 128px !important;
+  flex: 0 0 128px;
 }
 </style>

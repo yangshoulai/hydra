@@ -107,7 +107,6 @@ import {
   NMenu,
 } from 'naive-ui'
 import {
-  BusinessOutline,
   CubeOutline,
   DocumentTextOutline,
   GridOutline,
@@ -155,11 +154,6 @@ const menuOptions = computed<MenuOption[]>(() => [
     label: '模型管理',
     key: 'ModelManagement',
     icon: () => h(NIcon, null, { default: () => h(CubeOutline) }),
-  },
-  {
-    label: '厂商管理',
-    key: 'ProviderManagement',
-    icon: () => h(NIcon, null, { default: () => h(BusinessOutline) }),
   },
   {
     label: '访问令牌',

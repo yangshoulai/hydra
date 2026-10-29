@@ -156,6 +156,11 @@ func (r *AccessTokenRepository) Update(ctx context.Context, token *models.Access
 	return r.db.WithContext(ctx).Save(token).Error
 }
 
+// InvalidateCache 清空令牌鉴权缓存（批量修改令牌白名单后调用）
+func (r *AccessTokenRepository) InvalidateCache() {
+	r.cache.invalidateAll()
+}
+
 // IncrementTokenUsage 累加访问令牌的 token 使用量
 func (r *AccessTokenRepository) IncrementTokenUsage(ctx context.Context, id uint, promptTokens, completionTokens int64) error {
 	return r.db.WithContext(ctx).

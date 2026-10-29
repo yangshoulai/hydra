@@ -9,22 +9,7 @@
 
     <section class="panel-card">
       <header class="panel-card__header table-toolbar">
-        <div class="table-toolbar__title">
-          <h3 class="panel-card__title">渠道列表</h3>
-        </div>
-        <div class="table-toolbar__actions">
-          <n-button size="small" type="primary" @click="handleCreate">
-            <template #icon>
-              <n-icon>
-                <AddOutline />
-              </n-icon>
-            </template>
-            新建渠道
-          </n-button>
-        </div>
-      </header>
-      <div class="panel-card__body">
-        <div class="table-inline-search">
+        <div class="table-toolbar__filters">
           <n-input
             v-model:value="filters.name"
             class="table-filter-input"
@@ -57,10 +42,21 @@
             :options="statusOptions"
             placeholder="状态"
           />
-          <n-button size="small" type="primary" @click="handleSearch">查询</n-button>
+          <n-button size="small" type="primary" secondary @click="handleSearch">查询</n-button>
           <n-button size="small" quaternary @click="handleReset">重置</n-button>
         </div>
-
+        <div class="table-toolbar__actions">
+          <n-button size="small" type="primary" @click="handleCreate">
+            <template #icon>
+              <n-icon>
+                <AddOutline />
+              </n-icon>
+            </template>
+            新建渠道
+          </n-button>
+        </div>
+      </header>
+      <div class="panel-card__body">
         <n-data-table
           :columns="columns"
           :data="channels"
@@ -73,7 +69,7 @@
           @update:sorter="handleSorterChange"
         />
 
-        <div style="display: flex; justify-content: flex-end; margin-top: 16px">
+        <div class="table-pagination">
           <n-pagination
             :page="pagination.page"
             :on-update-page="pagination.onChange"
@@ -203,7 +199,7 @@ const columns = computed<DataTableColumns<Channel>>(() => [
               class: 'channel-cell__url',
               title: row.base_url,
             }, row.base_url)
-          : h('span', { class: 'channel-cell__url channel-cell__url--empty' }, '—'),
+          : null,
       ]),
   },
   {
@@ -460,12 +456,6 @@ onMounted(() => {
 </script>
 
 <style scoped>
-.table-toolbar__actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-left: auto;
-}
 
 :deep(.channel-cell) {
   min-width: 0;

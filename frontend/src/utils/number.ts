@@ -20,3 +20,15 @@ export function formatCompactNumber(value: number): string {
 
   return `${sign}${Math.round(absValue)}`
 }
+
+/** 美元费用：未知返回空串（表格内空值直接留空），小额保留更多有效位 */
+export function formatUSD(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return ''
+  if (value === 0) return '$0'
+  const abs = Math.abs(value)
+  if (abs < 0.0001) return '<$0.0001'
+  // 单次请求费用通常不足 1 美元，保留至 4 位小数并去掉末尾 0
+  if (abs < 1) return `$${Number(value.toFixed(4))}`
+  if (abs < 100) return `$${value.toFixed(2)}`
+  return `$${value.toLocaleString('en-US', { maximumFractionDigits: 0 })}`
+}

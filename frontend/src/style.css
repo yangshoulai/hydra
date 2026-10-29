@@ -132,7 +132,7 @@ body {
 .table-toolbar {
   width: 100%;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 12px;
   flex-wrap: wrap;
 }
@@ -143,11 +143,12 @@ body {
   gap: 8px;
 }
 
+/* flex-basis 为 0：筛选项在自身区域内换行，主操作始终停留在右上角 */
 .table-toolbar__filters {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-width: 0;
   flex-wrap: wrap;
 }
@@ -199,6 +200,83 @@ body {
   line-height: 1;
   font-weight: 720;
   color: var(--hydra-text);
+}
+
+.metric-tile__value--text {
+  font-size: 16px;
+  line-height: 20px;
+}
+
+.metric-tile__meta {
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--hydra-text-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.metric-tile__meta--error {
+  color: #b42318;
+}
+
+/* 表格底部分页：统一右对齐与间距 */
+.table-pagination {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 14px;
+}
+
+/* 工具栏内的开关 + 文字 */
+.inline-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--hydra-text-secondary);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+/* 模型表格单元格 */
+.model-cell-name {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.model-cell-name__row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.model-cell-vendor {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.model-cell-vendor__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.model-cell-tags {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.model-cell-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-variant-numeric: tabular-nums;
 }
 
 .inline-code {
@@ -415,6 +493,10 @@ body {
 
   .metric-tile__value {
     font-size: 18px;
+  }
+
+  .table-toolbar__filters {
+    flex-basis: 100%;
   }
 
   .table-filter-input {

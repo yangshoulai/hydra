@@ -58,6 +58,8 @@ export interface RequestLog {
   final_channel_model: string
   prompt_tokens: number
   completion_tokens: number
+  /** 估算费用（美元），价格或用量未知时为 null */
+  cost_usd: number | null
   failure_type: string
   failure_scope: string
   failure_stage: string
@@ -77,6 +79,7 @@ export interface RequestLogDetail {
 
 export interface RequestLogAttempt {
  usage: TokenUsage | null
+ cost_usd: number | null
   id: number
   created_at: string
   trace_id: string

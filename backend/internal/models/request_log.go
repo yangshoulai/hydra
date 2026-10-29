@@ -40,6 +40,8 @@ type RequestLog struct {
 	Usage            *TokenUsage `gorm:"serializer:json;type:text" json:"usage"`
 	PromptTokens     int64       `json:"prompt_tokens"`
 	CompletionTokens int64       `json:"completion_tokens"`
+	// CostUSD 按最终响应用量与当时模型价格估算的费用（美元），未知时为空
+	CostUSD *float64 `gorm:"column:cost_usd" json:"cost_usd"`
 
 	FailureType  string `gorm:"type:varchar(30)" json:"failure_type"`
 	FailureScope string `gorm:"type:varchar(30)" json:"failure_scope"`
@@ -82,6 +84,7 @@ func (RequestLogDetail) TableName() string {
 type RequestLogAttempt struct {
 	ID         uint        `gorm:"primarykey" json:"id"`
 	Usage      *TokenUsage `gorm:"serializer:json;type:text" json:"usage"`
+	CostUSD    *float64    `gorm:"column:cost_usd" json:"cost_usd"`
 	HasLogFile bool        `gorm:"-" json:"has_log_file"`
 	CreatedAt  time.Time   `gorm:"index" json:"created_at"`
 	TraceID    string      `gorm:"type:varchar(64);not null;uniqueIndex:idx_trace_attempt,priority:1" json:"trace_id"`

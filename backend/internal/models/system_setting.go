@@ -67,6 +67,11 @@ const (
 	SettingModelTestUserAgent              = "model_test_user_agent"
 	SettingModelTestClientHeaderProfiles   = "model_test_client_header_profiles"
 
+	// Model catalog
+	SettingModelCatalogAutoSync     = "model_catalog_auto_sync"
+	SettingModelCatalogSyncInterval = "model_catalog_sync_interval_hours"
+	SettingModelCatalogSourceURL    = "model_catalog_source_url"
+
 	// Notification
 	SettingNotificationEnabled          = "notification_enabled"
 	SettingNotificationChannel          = "notification_channel"
@@ -100,6 +105,9 @@ const (
 	DefaultProxyNonStreamKeepaliveDelaySeconds    = 80
 	DefaultProxyNonStreamKeepaliveIntervalSeconds = 30
 )
+
+// DefaultModelCatalogSourceURL 默认模型库数据源（models.dev 开源模型数据库）
+const DefaultModelCatalogSourceURL = "https://models.dev/api.json"
 
 const (
 	NotificationChannelTelegram = "telegram"

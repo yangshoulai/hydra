@@ -22,12 +22,16 @@ import (
 	"github.com/yangshoulai/hydra/internal/models"
 	"github.com/yangshoulai/hydra/internal/repository"
 	adminService "github.com/yangshoulai/hydra/internal/service/admin"
+	availabilityService "github.com/yangshoulai/hydra/internal/service/availability"
 	"github.com/yangshoulai/hydra/internal/service/circuit"
 	configService "github.com/yangshoulai/hydra/internal/service/config"
 	loggerService "github.com/yangshoulai/hydra/internal/service/logger"
 	metricsService "github.com/yangshoulai/hydra/internal/service/metrics"
+	modelcatalogService "github.com/yangshoulai/hydra/internal/service/modelcatalog"
 	modelsyncService "github.com/yangshoulai/hydra/internal/service/modelsync"
+	modeltestService "github.com/yangshoulai/hydra/internal/service/modeltest"
 	notificationService "github.com/yangshoulai/hydra/internal/service/notification"
+	pricingService "github.com/yangshoulai/hydra/internal/service/pricing"
 	proxyService "github.com/yangshoulai/hydra/internal/service/proxy"
 	"github.com/yangshoulai/hydra/internal/service/requestlogfile"
 	schedulerService "github.com/yangshoulai/hydra/internal/service/scheduler"
@@ -103,7 +107,7 @@ func NewApp(id int64, dataDir string, bootstrapLogger *slog.Logger, restartListe
 		ModelConfigRepo:   repository.NewChannelModelConfigRepository(db),
 		SystemSettingRepo: repository.NewSystemSettingRepository(db),
 		ModelRepo:         repository.NewModelRepository(db),
-		ProviderRepo:      repository.NewProviderRepository(db),
+		ModelCatalogRepo:  repository.NewModelCatalogRepository(db),
 		RequestLogRepo:    repository.NewRequestLogRepository(db),
 	}
 
@@ -219,8 +223,12 @@ func NewApp(id int64, dataDir string, bootstrapLogger *slog.Logger, restartListe
 		requestLogRecorder,
 	)
 	proxySvc.SetAttemptLogStore(attemptLogStore)
+	priceBook := pricingService.NewBook(repos.ModelRepo, runtimeLogger)
+	proxySvc.SetPriceBook(priceBook)
+	availabilitySvc := availabilityService.NewService(repos.ModelRepo, circuitManager)
 
 	syncService := modelsyncService.NewSyncService(runtimeLogger, repos.ChannelRepo, repos.ModelConfigRepo, repos.ChannelKeyRepo, settingService, proxySvc.GetHTTPClient())
+	syncService.SetBreakerRemover(circuitManager)
 	jwtService, err := adminService.NewJWTService(settingService.GetJWTSecret(ctx))
 	if err != nil {
 		_ = closeDatabase(db)
@@ -240,8 +248,19 @@ func NewApp(id int64, dataDir string, bootstrapLogger *slog.Logger, restartListe
 		runtimeMetrics,
 	)
 	dashboardService.SetSettings(settingService)
-	modelService := adminService.NewModelService(repos.ModelRepo, repos.ModelConfigRepo, runtimeLogger)
-	providerService := adminService.NewProviderService(repos.ProviderRepo, runtimeLogger)
+	dashboardService.SetAvailability(availabilitySvc)
+	modelService := adminService.NewModelService(repos.ModelRepo, repos.ModelConfigRepo, repos.ModelCatalogRepo, repos.AccessTokenRepo, runtimeLogger)
+	modelService.SetAvailability(availabilitySvc)
+	modelService.SetPriceBook(priceBook)
+	modelTestService := modeltestService.NewService(repos.ChannelRepo, repos.ChannelKeyRepo, repos.ModelConfigRepo, settingService, proxySvc.GetHTTPClient(), runtimeLogger)
+	modelCatalogService := modelcatalogService.NewService(runtimeLogger, repos.ModelCatalogRepo, repos.ModelRepo, settingService, proxySvc.GetHTTPClient())
+	modelCatalogService.OnModelsChanged(priceBook.Invalidate)
+	// 每小时检查一次，开启自动同步且超过同步间隔时拉取模型库
+	if err := cronScheduler.AddJob("model-catalog-sync", "0 7 * * * *", func(context.Context) error {
+		return modelCatalogService.SyncIfDue(modelCatalogService.BackgroundContext())
+	}); err != nil {
+		runtimeLogger.Warn("添加模型库同步任务失败", slog.String("error", err.Error()))
+	}
 
 	components := &app.Components{
 		DB:     db,
@@ -259,7 +278,10 @@ func NewApp(id int64, dataDir string, bootstrapLogger *slog.Logger, restartListe
 			SyncService:         syncService,
 			DashboardService:    dashboardService,
 			ModelService:        modelService,
-			ProviderService:     providerService,
+			ModelCatalogService: modelCatalogService,
+			ModelTestService:    modelTestService,
+			AvailabilityService: availabilitySvc,
+			PriceBook:           priceBook,
 			CircuitProbeHandler: probeHandler,
 		},
 	}
@@ -302,6 +324,7 @@ func (a *App) startWithListener(listener net.Listener) error {
 			return
 		}
 		go a.Components.Services.CronScheduler.Start()
+		go a.syncModelCatalogOnStartup()
 		go func() {
 			a.Logger.Info("App 启动 HTTP 服务", slog.Int64("app_id", a.ID), slog.String("addr", a.Server.Addr))
 			if err := a.Server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -319,6 +342,7 @@ func (a *App) Stop(ctx context.Context) error {
 		a.Logger.Info("开始停止 App", slog.Int64("app_id", a.ID))
 
 		a.Components.Services.CronScheduler.Stop()
+		a.Components.Services.ModelCatalogService.Close()
 
 		if err := a.Server.Shutdown(ctx); err != nil {
 			stopErr = err
@@ -341,6 +365,20 @@ func (a *App) Stop(ctx context.Context) error {
 	})
 
 	return stopErr
+}
+
+// syncModelCatalogOnStartup 启动后稍作等待再检查模型库，首次部署时即可获得模型数据
+func (a *App) syncModelCatalogOnStartup() {
+	svc := a.Components.Services.ModelCatalogService
+	ctx := svc.BackgroundContext()
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(15 * time.Second):
+	}
+	if err := svc.SyncIfDue(ctx); err != nil && ctx.Err() == nil {
+		a.Logger.Warn("启动时同步模型库失败", slog.String("error", err.Error()))
+	}
 }
 
 func setupRouter(logger *slog.Logger, components *app.Components) *gin.Engine {

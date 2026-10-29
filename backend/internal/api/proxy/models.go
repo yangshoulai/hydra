@@ -7,20 +7,20 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/yangshoulai/hydra/internal/middleware"
 	"github.com/yangshoulai/hydra/internal/models"
-	"github.com/yangshoulai/hydra/internal/repository"
+	"github.com/yangshoulai/hydra/internal/service/availability"
 )
 
 // ModelsHandler Models 列表处理器
 type ModelsHandler struct {
-	logger    *slog.Logger
-	modelRepo *repository.ModelRepository
+	logger       *slog.Logger
+	availability *availability.Service
 }
 
 // NewModelsHandler 创建 Models 处理器
-func NewModelsHandler(logger *slog.Logger, modelRepo *repository.ModelRepository) *ModelsHandler {
+func NewModelsHandler(logger *slog.Logger, availabilitySvc *availability.Service) *ModelsHandler {
 	return &ModelsHandler{
-		logger:    logger,
-		modelRepo: modelRepo,
+		logger:       logger,
+		availability: availabilitySvc,
 	}
 }
 
@@ -39,7 +39,7 @@ type ModelsResponse struct {
 }
 
 // Handle 处理 GET /v1/models 请求
-// 返回系统中所有可用的统一模型名列表
+// 只返回当前实际可路由（有启用渠道、匹配分组的可用密钥且未熔断）且访问令牌有权使用的统一模型
 func (h *ModelsHandler) Handle(c *gin.Context) {
 	h.handleModelsByEndpointType(c, "")
 }
@@ -50,14 +50,7 @@ func (h *ModelsHandler) handleModelsByEndpointType(c *gin.Context, endpointType 
 
 	h.logger.Debug("收到模型列表请求", slog.String("trace_id", traceID))
 
-	// 查询所有有激活渠道配置的统一模型
-	var modelList []models.Model
-	var err error
-	if endpointType == "" {
-		modelList, err = h.modelRepo.ListWithActiveChannelConfigs(ctx)
-	} else {
-		modelList, err = h.modelRepo.ListWithActiveChannelConfigsByEndpointType(ctx, endpointType)
-	}
+	modelList, err := h.availability.AvailableModels(ctx, endpointType)
 	if err != nil {
 		h.logger.Error("查询可用模型列表异常",
 			slog.String("trace_id", traceID),
@@ -78,17 +71,16 @@ func (h *ModelsHandler) handleModelsByEndpointType(c *gin.Context, endpointType 
 	// 构建响应
 	modelObjects := make([]ModelObject, 0, len(modelList))
 	for _, model := range modelList {
-		// 获取厂商名称
-		providerName := "unknown"
-		if model.Provider != nil {
-			providerName = model.Provider.Name
+		ownedBy := model.Vendor
+		if ownedBy == "" {
+			ownedBy = "hydra"
 		}
 
 		modelObjects = append(modelObjects, ModelObject{
 			ID:      model.Name,
 			Object:  "model",
-			Created: 1677610602, // 固定时间戳
-			OwnedBy: providerName,
+			Created: model.CreatedAt.Unix(),
+			OwnedBy: ownedBy,
 		})
 	}
 
@@ -105,14 +97,18 @@ func (h *ModelsHandler) handleModelsByEndpointType(c *gin.Context, endpointType 
 	c.JSON(http.StatusOK, response)
 }
 
+// filterModelsByTokenScope 按访问令牌的模型白名单过滤；与请求期校验一致，权限信息缺失时不返回任何模型。
 func filterModelsByTokenScope(c *gin.Context, modelList []models.Model) []models.Model {
 	value, exists := c.Get("access_token_allowed_models")
 	if !exists {
-		return modelList
+		return []models.Model{}
 	}
 
 	allowedModels, ok := value.([]string)
-	if !ok || len(allowedModels) == 0 {
+	if !ok {
+		return []models.Model{}
+	}
+	if len(allowedModels) == 0 {
 		return modelList
 	}
 

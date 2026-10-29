@@ -527,7 +527,7 @@
                     <div><strong>{{ profile.name || '未命名档案' }}</strong><span class="header-profile__count">{{ profile.headers.length }} 个附加请求头</span></div>
                     <div class="header-profile__actions">
                       <n-button size="small" secondary @click="duplicateProfile(profile)">复制</n-button>
-                      <n-button size="small" tertiary type="error" @click="removeHeaderProfile(index)">删除</n-button>
+                      <n-button size="small" quaternary type="error" @click="removeHeaderProfile(index)">删除</n-button>
                     </div>
                   </div>
                   <div class="header-profile__meta">
@@ -538,7 +538,7 @@
                   <div v-for="(header, headerIndex) in profile.headers" :key="header.uid" class="header-profile__row">
                     <n-input v-model:value="header.name" placeholder="例如 anthropic-beta" />
                     <n-input v-model:value="header.value" placeholder="请输入值" />
-                    <n-button size="small" tertiary type="error" @click="profile.headers.splice(headerIndex, 1)">移除</n-button>
+                    <n-button size="small" quaternary type="error" @click="profile.headers.splice(headerIndex, 1)">移除</n-button>
                   </div>
                   <div class="header-profile__footer">
                     <n-button size="small" dashed :disabled="profile.headers.length >= 30" @click="addHeader(profile)">+ 添加请求头</n-button>
@@ -597,7 +597,7 @@
       <template #action>
         <n-space>
           <n-button @click="cancelDebugMode">取消</n-button>
-          <n-button type="warning" @click="confirmDebugMode">确认启用</n-button>
+          <n-button type="primary" @click="confirmDebugMode">确认启用</n-button>
         </n-space>
       </template>
     </n-modal>
@@ -612,7 +612,7 @@
       <template #action>
         <n-space>
           <n-button @click="cancelNonStreamKeepalive">取消</n-button>
-          <n-button type="warning" @click="confirmNonStreamKeepalive">确认启用</n-button>
+          <n-button type="primary" @click="confirmNonStreamKeepalive">确认启用</n-button>
         </n-space>
       </template>
     </n-modal>

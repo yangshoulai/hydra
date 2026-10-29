@@ -305,7 +305,7 @@ func (ps *ProxyService) persistRequestLog(c *gin.Context, proxyCtx *ProxyContext
 		AccessTokenName:    getAccessTokenNameFromContext(c),
 		Method:             c.Request.Method,
 		Path:               c.Request.URL.Path,
-		EndpointType:       summary.endpointType,
+		EndpointType:       blankPlaceholder(summary.endpointType),
 		Model:              proxyCtx.Model,
 		IsStream:           proxyCtx.IsStreamRequest,
 		StatusCode:         summary.statusCode,
@@ -315,13 +315,14 @@ func (ps *ProxyService) persistRequestLog(c *gin.Context, proxyCtx *ProxyContext
 		RouteAttempts:      summary.routeAttempts,
 		RetryCount:         summary.retryCount,
 		FinalChannelID:     summary.channelID,
-		FinalChannelName:   summary.channelName,
+		FinalChannelName:   blankPlaceholder(summary.channelName),
 		FinalKeyID:         summary.keyID,
 		FinalModelConfigID: summary.modelConfigID,
-		FinalChannelModel:  summary.channelModel,
+		FinalChannelModel:  blankPlaceholder(summary.channelModel),
 		Usage:              proxyCtx.Usage,
 		PromptTokens:       proxyCtx.PromptTokens,
 		CompletionTokens:   proxyCtx.CompletionTokens,
+		CostUSD:            ps.estimateCost(c.Request.Context(), proxyCtx.Model, proxyCtx.Usage),
 		FailureType:        string(proxyCtx.LastFailureType),
 		FailureScope:       string(proxyCtx.LastFailureScope),
 		FailureStage:       proxyCtx.LastFailureStage,
@@ -371,6 +372,7 @@ func buildRequestLogAttempts(log *models.RequestLog, attempts []*AttemptRecord) 
 			CreatedAt:                   log.CreatedAt,
 			TraceID:                     log.TraceID,
 			Usage:                       a.Usage,
+			CostUSD:                     a.CostUSD,
 			AttemptNum:                  a.AttemptNum,
 			ChannelID:                   a.ChannelID,
 			ChannelName:                 a.ChannelName,
@@ -424,4 +426,12 @@ func requestBodyForDebugLog(body []byte, headers http.Header, endpointType strin
 	}
 
 	return fmt.Sprintf("[image edit request body omitted; content_type=%q; size=%d bytes]", mediaType, len(body))
+}
+
+// blankPlaceholder 把日志摘要中的 "-" 占位符还原为空串再入库，展示层空值直接留空
+func blankPlaceholder(value string) string {
+	if value == "-" {
+		return ""
+	}
+	return value
 }

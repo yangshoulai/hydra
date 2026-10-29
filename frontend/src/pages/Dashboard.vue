@@ -127,12 +127,14 @@
             <n-icon :component="StatsChartOutline" />
           </div>
           <div class="metric-card__content">
-            <div class="metric-card__label">Token 用量</div>
-            <div class="metric-card__value metric-card__value--compact">
-              {{ formatCompactNumber(metrics?.total_prompt_tokens || 0) }}
-              <span class="metric-card__unit">/ {{ formatCompactNumber(metrics?.total_completion_tokens || 0) }}</span>
+            <div class="metric-card__label">近 24h 估算费用</div>
+            <div class="metric-card__value metric-card__value--compact" :title="costTitle">
+              {{ formatUSD(metrics?.cost?.cost_usd ?? 0) }}
             </div>
-            <div class="metric-card__subtext">输入 / 输出</div>
+            <div class="metric-card__subtext">
+              Token {{ formatCompactNumber(metrics?.total_prompt_tokens || 0) }} / {{ formatCompactNumber(metrics?.total_completion_tokens || 0) }}
+              <template v-if="metrics?.cost?.unknown_attempts"> · {{ metrics.cost.unknown_attempts }} 次未计价</template>
+            </div>
           </div>
         </div>
       </section>
@@ -262,13 +264,14 @@ import type {
 } from '@/services/dashboardService'
 import { dashboardService } from '@/services/dashboardService'
 import { getErrorMessage } from '@/utils/error'
-import { formatCompactNumber } from '@/utils/number'
+import { formatCompactNumber, formatUSD } from '@/utils/number'
 import { useEventStream } from '@/composables/useEventStream'
 import QpsChart from '@/components/QpsChart.vue'
 import ModelUsageChart from '@/components/ModelUsageChart.vue'
 import GatewayPerformance from '@/components/GatewayPerformance.vue'
 
 const metrics = ref<DashboardMetrics | null>(null)
+const costTitle = '按调用发生时模型管理中的价格估算（含重试尝试），模型未定价或用量未完整上报的调用不计入'
 const completedRequests = computed(() => (metrics.value?.today_success_rate?.success_requests || 0) + (metrics.value?.today_success_rate?.failed_requests || 0))
 const circuits = ref<CircuitSnapshot[]>([])
 const isLoading = ref(false)
@@ -489,7 +492,7 @@ const circuitColumns: DataTableColumns<CircuitSnapshot> = [
     key: 'remaining_sec',
     width: 120,
     align: 'right',
-    render: (row) => (row.state === 'cooling' ? formatRemainingSeconds(row.remaining_sec) : '-'),
+    render: (row) => (row.state === 'cooling' ? formatRemainingSeconds(row.remaining_sec) : ''),
   },
   {
     title: '操作',

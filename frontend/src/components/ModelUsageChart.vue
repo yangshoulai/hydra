@@ -1,10 +1,10 @@
 <template>
   <section class="panel-card">
     <header class="panel-card__header table-toolbar">
-      <div><h3 class="panel-card__title">模型 Token 用量</h3><span class="form-hint">{{ trend?.timezone || timezone }} · 含今天，截至当前时间 · 渠道消耗包含重试</span></div>
+      <div><h3 class="panel-card__title">模型用量与费用</h3><span class="form-hint">{{ trend?.timezone || timezone }} · 含今天，截至当前时间 · 渠道消耗包含重试</span></div>
       <div class="table-toolbar__actions">
         <n-select v-model:value="days" :options="dayOptions" size="small" style="width:110px" aria-label="用量日期范围" />
-        <n-select v-model:value="dimension" :options="dimensionOptions" size="small" style="width:130px" aria-label="Token 类型" />
+        <n-select v-model:value="dimension" :options="dimensionOptions" size="small" style="width:130px" aria-label="统计指标" />
         <n-button size="small" @click="tableView = !tableView">{{ tableView ? '折线图' : '数据表' }}</n-button>
         <n-button size="small" :loading="loading" @click="load">刷新</n-button>
       </div>
@@ -12,8 +12,9 @@
     <div class="panel-card__body">
       <n-alert v-if="error" type="error" :bordered="false">{{ error }}</n-alert>
       <n-empty v-else-if="trend && !models.length" description="区间内没有可展示的模型用量" />
-      <n-data-table v-else-if="tableView" :data="trend?.rows || []" :columns="columns" :pagination="{ pageSize: 10 }" :scroll-x="880" />
+      <n-data-table v-else-if="tableView" :data="trend?.rows || []" :columns="columns" :pagination="{ pageSize: 10 }" :scroll-x="990" />
       <div v-show="!tableView && models.length > 0" ref="chartElement" class="model-usage-chart" role="img" aria-label="按日期和模型展示 Token 用量折线图，可切换数据表" />
+      <p v-if="dimension === 'cost_usd'" class="form-hint">费用按调用发生时模型管理中的价格估算（美元，非渠道实际结算价）；模型未定价或输入/输出未完整上报的调用不计入。</p>
       <p v-if="unknownRequests" class="form-hint">{{ unknownRequests }} 次请求的用量不完整，已知部分仍计入；空缺数据不会填成 0。</p>
       <p v-if="legacyRequests" class="form-hint">包含 {{ legacyRequests }} 次历史请求，只有旧口径输入/输出统计，缓存等明细未知。</p>
       <p v-if="models.length > 5" class="form-hint">默认展示用量最多的 5 个模型，点击图例可显示其他模型。</p>
@@ -30,7 +31,7 @@ import { GridComponent, TooltipComponent, LegendComponent } from 'echarts/compon
 import { CanvasRenderer } from 'echarts/renderers'
 import { dashboardService, type ModelUsageTrend, type ModelUsageDay } from '@/services/dashboardService'
 import { getErrorMessage } from '@/utils/error'
-import { formatCompactNumber } from '@/utils/number'
+import { formatCompactNumber, formatUSD } from '@/utils/number'
 echarts.use([LineChart,GridComponent,TooltipComponent,LegendComponent,CanvasRenderer])
 const router = useRouter()
 const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai'
@@ -43,7 +44,7 @@ let interval: ReturnType<typeof setInterval> | undefined
 let sequence = 0
 const legendSelection: Record<string,boolean> = {}
 const dayOptions = computed(() => Array.from(new Set([Math.min(7,trend.value?.retention_days || 7),14,30])).filter(value => value <= (trend.value?.retention_days || 7)).map(value => ({ label:`近 ${value} 天`, value })))
-const dimensionOptions = [{label:'输入 + 输出',value:'total'},{label:'输入',value:'input_tokens'},{label:'输出',value:'output_tokens'},{label:'缓存读取',value:'cache_read_tokens'},{label:'缓存写入',value:'cache_write_tokens'},{label:'推理输出',value:'reasoning_tokens'}]
+const dimensionOptions = [{label:'估算费用',value:'cost_usd'},{label:'输入 + 输出',value:'total'},{label:'输入',value:'input_tokens'},{label:'输出',value:'output_tokens'},{label:'缓存读取',value:'cache_read_tokens'},{label:'缓存写入',value:'cache_write_tokens'},{label:'推理输出',value:'reasoning_tokens'}]
 const models = computed(() => {
   const totals = new Map<string,number>()
   for (const row of trend.value?.rows || []) totals.set(row.model,(totals.get(row.model)||0)+row.input_tokens+row.output_tokens)
@@ -53,22 +54,24 @@ const unknownRequests = computed(() => trend.value?.rows.reduce((sum,row)=>sum+r
 const legacyRequests = computed(() => trend.value?.rows.reduce((sum,row)=>sum+row.legacy_requests,0)||0)
 const columns: DataTableColumns<ModelUsageDay> = [
  {title:'日期',key:'date',width:120},{title:'模型',key:'model',minWidth:200},
- ...[{title:'输入',key:'input_tokens'},{title:'输出',key:'output_tokens'},{title:'缓存读',key:'cache_read_tokens'},{title:'缓存写',key:'cache_write_tokens'},{title:'推理',key:'reasoning_tokens'}].map(item=>({...item,width:100,render:(row:ModelUsageDay)=>valueFor(row,item.key)?.toLocaleString('en-US') ?? '未上报'})),
+ ...[{title:'输入',key:'input_tokens'},{title:'输出',key:'output_tokens'},{title:'缓存读',key:'cache_read_tokens'},{title:'缓存写',key:'cache_write_tokens'},{title:'推理',key:'reasoning_tokens'}].map(item=>({...item,width:100,render:(row:ModelUsageDay)=>valueFor(row,item.key)?.toLocaleString('en-US') ?? ''})),
+ {title:'估算费用',key:'cost_usd',width:110,render:(row:ModelUsageDay)=>formatUSD(valueFor(row,'cost_usd'))},
  {title:'请求',key:'requests',width:80},
 ]
 function valueFor(row: ModelUsageDay, key: string): number | null {
- const values: Record<string,number> = { total:row.input_tokens+row.output_tokens,input_tokens:row.input_tokens,output_tokens:row.output_tokens,cache_read_tokens:row.cache_read_tokens,cache_write_tokens:row.cache_write_tokens,reasoning_tokens:row.reasoning_tokens }
- const counts: Record<string,number> = { total:row.total_known_requests,input_tokens:row.input_known_requests,output_tokens:row.output_known_requests,cache_read_tokens:row.cache_read_known_requests,cache_write_tokens:row.cache_write_known_requests,reasoning_tokens:row.reasoning_known_requests }
+ const values: Record<string,number> = { cost_usd:row.cost_usd,total:row.input_tokens+row.output_tokens,input_tokens:row.input_tokens,output_tokens:row.output_tokens,cache_read_tokens:row.cache_read_tokens,cache_write_tokens:row.cache_write_tokens,reasoning_tokens:row.reasoning_tokens }
+ const counts: Record<string,number> = { cost_usd:row.cost_known_requests,total:row.total_known_requests,input_tokens:row.input_known_requests,output_tokens:row.output_known_requests,cache_read_tokens:row.cache_read_known_requests,cache_write_tokens:row.cache_write_known_requests,reasoning_tokens:row.reasoning_known_requests }
  return (counts[key] || 0)>0 ? values[key] ?? null : null
 }
 const chartPalette = ['#3157c7', '#159570', '#7650c9', '#c05b3d', '#ad7c22', '#66829f', '#a35c92', '#2f8b9c']
 function modelColor(name:string) { let hash=0; for (const char of name) hash=(hash*31+char.charCodeAt(0))>>>0; return chartPalette[hash % chartPalette.length] }
 function tokenLabel(value:number|null|undefined) { return value == null ? '未上报' : formatCompactNumber(value) }
+function formatValue(value:number|null|undefined, key:string) { return key === 'cost_usd' ? (value == null ? '未计价' : formatUSD(value)) : tokenLabel(value) }
 function tooltipHTML(date:string, entries:Array<{seriesName:string;value:unknown}>):string {
   const rows = entries.map((item) => {
     const row = trend.value?.rows.find(candidate => candidate.date === date && candidate.model === item.seriesName)
     const value = typeof item.value === 'number' ? item.value : null
-    return `<div class="usage-tooltip__row"><span class="usage-tooltip__model"><i style="background:${modelColor(item.seriesName)}"></i>${item.seriesName}</span><strong>${tokenLabel(value)}</strong><span class="usage-tooltip__detail">输入 ${tokenLabel(row ? valueFor(row, 'input_tokens') : null)} · 输出 ${tokenLabel(row ? valueFor(row, 'output_tokens') : null)} · ${row?.requests ?? 0} 次请求</span></div>`
+    return `<div class="usage-tooltip__row"><span class="usage-tooltip__model"><i style="background:${modelColor(item.seriesName)}"></i>${item.seriesName}</span><strong>${formatValue(value, dimension.value)}</strong><span class="usage-tooltip__detail">输入 ${tokenLabel(row ? valueFor(row, 'input_tokens') : null)} · 输出 ${tokenLabel(row ? valueFor(row, 'output_tokens') : null)} · ${formatValue(row ? valueFor(row, 'cost_usd') : null, 'cost_usd')} · ${row?.requests ?? 0} 次请求</span></div>`
   }).join('')
   return `<div class="usage-tooltip"><div class="usage-tooltip__date">${date}</div>${rows}</div>`
 }
@@ -103,8 +106,8 @@ async function render() {
   }},
   grid:{left:18,right:18,top:58,bottom:30,containLabel:true},
   xAxis:{type:'category',boundaryGap:false,data:trend.value?.dates || [],axisTick:{show:false},axisLine:{lineStyle:{color:'#d9dee8'}},axisLabel:{color:'#7a8291',margin:12}},
-  yAxis:{type:'value',min:0,name:'Token',nameTextStyle:{color:'#7a8291',padding:[0,0,8,0]},splitNumber:4,axisLabel:{formatter:formatCompactNumber,color:'#7a8291'},splitLine:{lineStyle:{color:'#e8ebf1',type:'dashed'}}},
-  series:models.value.map(model=>({name:model,type:'line',smooth:0.18,showSymbol:false,symbol:'circle',symbolSize:7,connectNulls:false,emphasis:{focus:'series',scale:true},itemStyle:{color:modelColor(model)},lineStyle:{width:2.5,color:modelColor(model)},data:trend.value?.dates.map(date=>{
+  yAxis:{type:'value',min:0,name:dimension.value === 'cost_usd' ? 'USD' : 'Token',nameTextStyle:{color:'#7a8291',padding:[0,0,8,0]},splitNumber:4,axisLabel:{formatter:(value:number)=>dimension.value === 'cost_usd' ? formatUSD(value) : formatCompactNumber(value),color:'#7a8291'},splitLine:{lineStyle:{color:'#e8ebf1',type:'dashed'}}},
+  series:models.value.map(model=>({name:model,type:'line',smooth:0.18,showSymbol:true,symbol:'circle',symbolSize:6,connectNulls:false,emphasis:{focus:'series',scale:true},itemStyle:{color:modelColor(model)},lineStyle:{width:2.5,color:modelColor(model)},data:trend.value?.dates.map(date=>{
    const row=trend.value?.rows.find(row=>row.date===date && row.model===model)
    if (row) return valueFor(row,dimension.value)
    if (!trend.value?.coverage_start || date < coverageDate) return null

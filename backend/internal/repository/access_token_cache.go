@@ -82,6 +82,16 @@ func (c *accessTokenCache) invalidateByID(id uint) {
 	c.mu.Unlock()
 }
 
+func (c *accessTokenCache) invalidateAll() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.byHash = make(map[string]accessTokenCacheEntry)
+	c.idToHash = make(map[uint]string)
+	c.mu.Unlock()
+}
+
 func (c *accessTokenCache) invalidateHash(tokenHash string) {
 	if c == nil || tokenHash == "" {
 		return

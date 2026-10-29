@@ -21,6 +21,12 @@ func (r *ChannelModelConfigRepository) SaveUsage(ctx context.Context, record *mo
 		if result.RowsAffected == 0 {
 			return nil
 		}
+		if record.CostUSD != nil && *record.CostUSD > 0 && record.AccessTokenID != 0 {
+			if err := tx.Model(&models.AccessToken{}).Where("id = ?", record.AccessTokenID).
+				Update("cost_usd", gorm.Expr("cost_usd + ?", *record.CostUSD)).Error; err != nil {
+				return err
+			}
+		}
 		input, output := record.Usage.LegacyCounts()
 		if input == 0 && output == 0 {
 			return nil

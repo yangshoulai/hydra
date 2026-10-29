@@ -11,7 +11,6 @@ const ChannelList = () => import('@/pages/ChannelList.vue')
 const Settings = () => import('@/pages/Settings.vue')
 const TokenManagement = () => import('@/pages/TokenManagement.vue')
 const ModelManagement = () => import('@/pages/ModelManagement.vue')
-const ProviderManagement = () => import('@/pages/ProviderManagement.vue')
 const RequestLogs = () => import('@/pages/RequestLogs.vue')
 const Login = () => import('@/pages/Login.vue')
 const NotFound = () => import('@/pages/NotFound.vue')
@@ -63,13 +62,9 @@ const routes: RouteRecordRaw[] = [
         },
       },
       {
+        // 厂商管理已并入模型管理，保留旧地址跳转
         path: 'providers',
-        name: 'ProviderManagement',
-        component: ProviderManagement,
-        meta: {
-          title: '厂商管理',
-          icon: 'business-outline',
-        },
+        redirect: '/models',
       },
       {
         path: 'settings',

@@ -23,7 +23,7 @@ func RegisterRoutes(
 	settingService := services.SettingService
 
 	// 创建通用 handlers
-	modelsHandler := NewModelsHandler(logger, repos.ModelRepo)
+	modelsHandler := NewModelsHandler(logger, services.AvailabilityService)
 	bodyLimitMiddleware := middleware.MaxBodyBytes(func() int64 {
 		return settingService.GetProxyMaxBodyBytes(context.Background())
 	})

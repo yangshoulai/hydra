@@ -138,7 +138,7 @@ const columns = computed<DataTableColumns<ModelTestResultItem>>(() => {
       key: 'channelName',
       width: channelColumnWidth,
       ellipsis: { tooltip: true },
-      render: (row) => h(NText, null, { default: () => row.channelName || '-' }),
+      render: (row) => row.channelName || '',
     })
   }
 
@@ -148,7 +148,7 @@ const columns = computed<DataTableColumns<ModelTestResultItem>>(() => {
       key: 'modelName',
       width: modelColumnWidth,
       ellipsis: { tooltip: true },
-      render: (row) => h(NText, { code: true }, { default: () => row.modelName || '-' }),
+      render: (row) => (row.modelName ? h(NText, { code: true }, { default: () => row.modelName }) : ''),
     })
   }
 
@@ -213,7 +213,7 @@ const columns = computed<DataTableColumns<ModelTestResultItem>>(() => {
 
 function renderResponseContent(content?: TestResponseContent) {
   if (!content || (!content.text && !content.image_url && !content.raw)) {
-    return h(NText, { depth: 3 }, { default: () => '—' })
+    return ''
   }
 
   const previewMaxWidth = `${responseContentColumnWidth - 32}px`

@@ -205,7 +205,7 @@ const columns: DataTableColumns<KeyHealthRow> = [
     align: 'right',
     render(row) {
       if (!row.latency || row.latency === '-') {
-        return h(NText, {depth: 3}, {default: () => '-'})
+        return ''
       }
       const match = row.latency.match(/^([\d.]+)(.*)$/)
       if (match) {

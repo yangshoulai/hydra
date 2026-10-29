@@ -251,6 +251,25 @@ var DefaultSettings = []models.SystemSetting{
 		ValueType: "json",
 		Remark:    "模型测试客户端请求头配置档案(JSON)",
 	},
+	// 模型库设置
+	{
+		Key:       models.SettingModelCatalogAutoSync,
+		Value:     "true",
+		ValueType: "bool",
+		Remark:    "是否定时从公开模型库同步模型元数据",
+	},
+	{
+		Key:       models.SettingModelCatalogSyncInterval,
+		Value:     "24",
+		ValueType: "int",
+		Remark:    "模型库自动同步间隔(小时)",
+	},
+	{
+		Key:       models.SettingModelCatalogSourceURL,
+		Value:     models.DefaultModelCatalogSourceURL,
+		ValueType: "string",
+		Remark:    "模型库数据源地址(models.dev 格式)",
+	},
 	// 通知设置
 	{
 		Key:       models.SettingNotificationEnabled,

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -333,6 +334,10 @@ func (s *SettingService) getDefaultCategory(key string) string {
 		key == models.SettingModelTestUserAgent ||
 		key == models.SettingModelTestClientHeaderProfiles:
 		return "model_test"
+	case key == models.SettingModelCatalogAutoSync ||
+		key == models.SettingModelCatalogSyncInterval ||
+		key == models.SettingModelCatalogSourceURL:
+		return "model_catalog"
 	case key == models.SettingNotificationEnabled ||
 		key == models.SettingNotificationChannel ||
 		key == models.SettingNotificationEvents ||
@@ -659,6 +664,20 @@ func (s *SettingService) validateValue(key string, value string) error {
 	case models.SettingModelTestClientHeaderProfiles:
 		if err := validateModelTestClientHeaderProfiles(trimmed); err != nil {
 			return err
+		}
+	case models.SettingModelCatalogAutoSync:
+		if _, err := strconv.ParseBool(trimmed); err != nil {
+			return &SettingValidationError{message: "模型库自动同步开关必须是 true 或 false"}
+		}
+	case models.SettingModelCatalogSyncInterval:
+		n, err := strconv.Atoi(trimmed)
+		if err != nil || n < 1 || n > 720 {
+			return &SettingValidationError{message: "模型库同步间隔必须在 1-720 小时之间"}
+		}
+	case models.SettingModelCatalogSourceURL:
+		parsed, err := url.Parse(trimmed)
+		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+			return &SettingValidationError{message: "模型库数据源必须是有效的 http(s) 地址"}
 		}
 	}
 

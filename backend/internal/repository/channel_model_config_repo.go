@@ -178,6 +178,49 @@ func (r *ChannelModelConfigRepository) Delete(ctx context.Context, id uint) erro
 	return err
 }
 
+// ApplyChannelChanges 在一个事务内依次删除、更新、新增渠道模型配置（含结构化端点类型），
+// 任一步失败整体回滚。先删后增，避免「移除后以同名重新添加」触发 (channel_id, channel_model) 唯一约束。
+func (r *ChannelModelConfigRepository) ApplyChannelChanges(
+	ctx context.Context,
+	deleteIDs []uint,
+	updates []*models.ChannelModelConfig,
+	adds []*models.ChannelModelConfig,
+) error {
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if len(deleteIDs) > 0 {
+			if err := tx.Where("channel_model_config_id IN ?", deleteIDs).Delete(&models.ChannelModelConfigEndpointType{}).Error; err != nil {
+				return err
+			}
+			if err := tx.Delete(&models.ChannelModelConfig{}, deleteIDs).Error; err != nil {
+				return err
+			}
+		}
+		for _, config := range updates {
+			config.EndpointTypes = models.NormalizeEndpointTypes(config.EndpointTypes)
+			if err := tx.Save(config).Error; err != nil {
+				return fmt.Errorf("更新 %s: %w", config.ChannelModel, err)
+			}
+			if err := replaceEndpointTypeRows(tx, config.ID, config.EndpointTypes); err != nil {
+				return err
+			}
+		}
+		for _, config := range adds {
+			config.EndpointTypes = models.NormalizeEndpointTypes(config.EndpointTypes)
+			if err := tx.Create(config).Error; err != nil {
+				return fmt.Errorf("新增 %s: %w", config.ChannelModel, err)
+			}
+			if err := replaceEndpointTypeRows(tx, config.ID, config.EndpointTypes); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err == nil && len(deleteIDs)+len(updates)+len(adds) > 0 {
+		touchRouteDataVersion()
+	}
+	return err
+}
+
 // FindByModelNameWithChannel 根据统一模型名查询渠道模型配置（包含渠道信息）
 func (r *ChannelModelConfigRepository) FindByModelNameWithChannel(ctx context.Context, modelName string) ([]*models.ChannelModelConfig, error) {
 	var configs []*models.ChannelModelConfig

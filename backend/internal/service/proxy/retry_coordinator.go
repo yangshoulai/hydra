@@ -74,6 +74,7 @@ type ProxyRouteSnapshot struct {
 // 请求头始终采集，正文仅在调试模式下采集。
 type AttemptRecord struct {
 	Usage         *models.TokenUsage
+	CostUSD       *float64
 	ResponseID    string
 	ResponseModel string
 	ServiceTier   string

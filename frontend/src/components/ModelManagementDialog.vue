@@ -10,7 +10,7 @@
   >
     <template #header-extra>
       <n-space>
-        <n-button size="small" type="info" secondary :loading="syncing" @click="handleSyncModels">同步上游模型</n-button>
+        <n-button size="small" secondary :loading="syncing" @click="handleSyncModels">同步上游模型</n-button>
         <n-button size="small" type="primary" @click="showAddModelDialog = true">手动添加</n-button>
       </n-space>
     </template>
@@ -123,7 +123,7 @@
           <n-text depth="3" style="font-size: 12px">{{ activeTestDetail || '尚未进行测试' }}</n-text>
           <n-space>
             <n-button @click="showConfigDialog = false">关闭</n-button>
-            <n-button type="info" :loading="activeTesting" @click="handleTestActiveConfig">立即测试</n-button>
+            <n-button secondary :loading="activeTesting" @click="handleTestActiveConfig">立即测试</n-button>
             <n-button type="primary" @click="applyConfigEditor">应用</n-button>
           </n-space>
         </n-space>
@@ -209,14 +209,19 @@
         <n-form-item label="模型名称" path="name">
           <n-input v-model:value="quickCreateModelForm.name" placeholder="例如：gpt-5.4" />
         </n-form-item>
-        <n-form-item label="所属厂商" path="provider_id">
-          <n-select
-            v-model:value="quickCreateModelForm.provider_id"
-            :options="providerOptions"
-            :loading="loadingProviders"
-            filterable
-            placeholder="请选择厂商"
-          />
+        <n-form-item label="厂商" path="vendor">
+          <div class="form-stack">
+            <n-select
+              v-model:value="quickCreateModelForm.vendor"
+              :options="vendorOptions"
+              :loading="loadingVendors"
+              filterable
+              tag
+              clearable
+              placeholder="可选，留空时按模型名自动匹配模型库"
+            />
+            <p class="form-hint">保存后会按名称关联模型库，自动补全能力、上下文与价格。</p>
+          </div>
         </n-form-item>
       </n-form>
 
@@ -283,7 +288,6 @@ import {
 import { channelApi } from '@/services/channelService'
 import { modelApi } from '@/services/modelService'
 import { endpointApi } from '@/services/endpointService'
-import { providerApi } from '@/services/providerService'
 import { settingsService } from '@/services/settingsService'
 import ModelTestResultDialog from '@/components/ModelTestResultDialog.vue'
 import ImageTestDialog from '@/components/ImageTestDialog.vue'
@@ -295,7 +299,7 @@ import type {
   SyncResult,
 } from '@/types/channel'
 import type { ModelTestResultItem } from '@/types/modelTest'
-import type { Model, Provider } from '@/types/model'
+import type { Model, VendorOption } from '@/types/model'
 import type { EndpointInfo } from '@/types/endpoint'
 import { createModelTestResultItem, formatTestResultSummary } from '@/utils/modelTest'
 import { getErrorMessage, toastApiError } from '@/utils/error'
@@ -348,10 +352,10 @@ const quickCreateTargetKey = ref('')
 
 const localConfigs = ref<ChannelModelConfig[]>([])
 const unifiedModels = ref<Model[]>([])
-const providers = ref<Provider[]>([])
+const vendors = ref<VendorOption[]>([])
 const endpoints = ref<EndpointInfo[]>([])
 const loadingModels = ref(false)
-const loadingProviders = ref(false)
+const loadingVendors = ref(false)
 const creatingUnifiedModel = ref(false)
 
 const checkedKeys = ref<string[]>([])
@@ -383,7 +387,7 @@ const modelForm = reactive({
 
 const quickCreateModelForm = reactive({
   name: '',
-  provider_id: null as string | null,
+  vendor: null as string | null,
 })
 
 const modelRules: FormRules = {
@@ -396,7 +400,6 @@ const modelRules: FormRules = {
 
 const quickCreateModelRules: FormRules = {
   name: { required: true, message: '请输入模型名称', trigger: ['blur', 'input'] },
-  provider_id: { required: true, type: 'string', message: '请选择厂商', trigger: ['blur', 'change'] },
 }
 
 const configEditor = reactive({
@@ -438,15 +441,16 @@ const activeTesting = computed(() => {
 })
 
 const endpointTypeOptions = computed(() => endpoints.value.map((item) => ({ label: item.name, value: item.type })))
-const providerOptions = computed(() =>
-  providers.value.map((provider) => ({
-    label: provider.name,
-    value: provider.id,
+const vendorOptions = computed(() =>
+  vendors.value.map((item) => ({
+    label: item.vendor_name,
+    value: item.vendor,
   })),
 )
+const vendorNameMap = computed(() => new Map(vendors.value.map((item) => [item.vendor, item.vendor_name])))
 const modelOptions = computed(() =>
   unifiedModels.value.map((model) => ({
-    label: model.provider ? `${model.name} (${model.provider.name})` : model.name,
+    label: model.vendor ? `${model.name} (${vendorNameMap.value.get(model.vendor) ?? model.vendor})` : model.name,
     value: model.name,
   })),
 )
@@ -653,7 +657,7 @@ const columns: DataTableColumns<ModelDisplayType> = [
     align: 'center',
     render: (row) => {
       if (!row.config_id) {
-        return h(NText, { depth: 3, style: 'font-size: 12px' }, { default: () => '—' })
+        return ''
       }
       const isActive = row.channel_status === 'active'
       return h(
@@ -907,14 +911,14 @@ async function loadUnifiedModels() {
   }
 }
 
-async function loadProviders() {
-  loadingProviders.value = true
+async function loadVendors() {
+  loadingVendors.value = true
   try {
-    providers.value = await providerApi.list()
+    vendors.value = await modelApi.vendors()
   } catch {
     feedback.message?.error('加载厂商列表失败')
   } finally {
-    loadingProviders.value = false
+    loadingVendors.value = false
   }
 }
 
@@ -943,7 +947,7 @@ function hasLocalModel(channelModel: string): boolean {
 function openQuickCreateModelDialog(row: ModelDisplayType) {
   quickCreateTargetKey.value = row.key
   quickCreateModelForm.name = row.channel_model
-  quickCreateModelForm.provider_id = null
+  quickCreateModelForm.vendor = null
   showQuickCreateModelDialog.value = true
 }
 
@@ -972,7 +976,7 @@ async function handleQuickCreateModel() {
   try {
     const created = await modelApi.create({
       name,
-      provider_id: quickCreateModelForm.provider_id,
+      vendor: quickCreateModelForm.vendor ?? '',
     })
     await loadUnifiedModels()
     if (quickCreateTargetKey.value) {
@@ -1434,7 +1438,7 @@ watch(
     syncFailed.value = false
     syncResult.value = null
 
-    await Promise.all([loadLocalConfigs(), loadUnifiedModels(), loadProviders(), loadEndpoints(), loadClientHeaderProfiles()])
+    await Promise.all([loadLocalConfigs(), loadUnifiedModels(), loadVendors(), loadEndpoints(), loadClientHeaderProfiles()])
     initEditState()
     modelForm.test_prompt = ''
     await nextTick()

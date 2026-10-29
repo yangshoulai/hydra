@@ -27,6 +27,32 @@ type ModelUsageDay struct {
 	Requests         int    `json:"requests"`
 	UnknownRequests  int    `json:"unknown_requests"`
 	LegacyRequests   int    `json:"legacy_requests"`
+	// CostUSD 已知费用之和（美元），CostKnownRequests 为参与计费的请求数
+	CostUSD           float64 `json:"cost_usd"`
+	CostKnownRequests int     `json:"cost_known_requests"`
+}
+
+// CostSummary 时间窗口内的费用汇总（含重试尝试）
+type CostSummary struct {
+	CostUSD         float64 `json:"cost_usd"`
+	KnownAttempts   int64   `json:"known_attempts"`
+	UnknownAttempts int64   `json:"unknown_attempts"`
+	KnownRequests   int64   `json:"known_requests"`
+}
+
+// SumUsageCost 汇总指定时间之后所有上游尝试的估算费用
+func (r *RequestLogRepository) SumUsageCost(ctx context.Context, since time.Time) (*CostSummary, error) {
+	var summary CostSummary
+	err := r.db.WithContext(ctx).Raw(`SELECT
+ COALESCE(SUM(cost_usd), 0) AS cost_usd,
+ COUNT(cost_usd) AS known_attempts,
+ COALESCE(SUM(CASE WHEN cost_usd IS NULL THEN 1 ELSE 0 END), 0) AS unknown_attempts,
+ COUNT(DISTINCT CASE WHEN cost_usd IS NOT NULL THEN trace_id END) AS known_requests
+ FROM request_usage_records WHERE created_at >= ?`, since).Scan(&summary).Error
+	if err != nil {
+		return nil, err
+	}
+	return &summary, nil
 }
 
 // AggregateUsageDays 按调用发生的本地自然日聚合所有上游尝试，兼容没有新明细的旧日志。
@@ -55,12 +81,14 @@ func (r *RequestLogRepository) AggregateUsageDays(ctx context.Context, starts []
  COUNT(DISTINCT CASE WHEN status <> 'invalid' AND cache_write_input_tokens IS NOT NULL THEN trace_id END) AS cache_write_known_requests,
  COUNT(DISTINCT CASE WHEN status <> 'invalid' AND reasoning_output_tokens IS NOT NULL THEN trace_id END) AS reasoning_known_requests,
  COUNT(DISTINCT CASE WHEN status IN ('missing','partial','invalid') THEN trace_id END) AS unknown_requests,
- COUNT(DISTINCT CASE WHEN status = 'legacy_unknown' THEN trace_id END) AS legacy_requests
+ COUNT(DISTINCT CASE WHEN status = 'legacy_unknown' THEN trace_id END) AS legacy_requests,
+ COALESCE(SUM(cost_usd),0) AS cost_usd,
+ COUNT(DISTINCT CASE WHEN cost_usd IS NOT NULL THEN trace_id END) AS cost_known_requests
  FROM (
- SELECT created_at,model,trace_id,input_tokens,output_tokens,cache_read_input_tokens,cache_write_input_tokens,reasoning_output_tokens,status FROM request_usage_records
+ SELECT created_at,model,trace_id,input_tokens,output_tokens,cache_read_input_tokens,cache_write_input_tokens,reasoning_output_tokens,status,cost_usd FROM request_usage_records
  WHERE created_at >= ? AND created_at < ?
  UNION ALL
- SELECT created_at,model,trace_id,prompt_tokens AS input_tokens,completion_tokens AS output_tokens,NULL,NULL,NULL,'legacy_unknown' AS status FROM request_logs l
+ SELECT created_at,model,trace_id,prompt_tokens AS input_tokens,completion_tokens AS output_tokens,NULL,NULL,NULL,'legacy_unknown' AS status,NULL AS cost_usd FROM request_logs l
  WHERE created_at >= ? AND created_at < ? AND (usage IS NULL OR usage = 'null') AND processing_status <> 'pending'
  AND NOT EXISTS (SELECT 1 FROM request_usage_records u WHERE u.trace_id = l.trace_id)
  ) WHERE model <> '' GROUP BY date,model HAVING date IS NOT NULL ORDER BY date,model`, dayExpr)
