@@ -10,6 +10,7 @@ import (
 	"github.com/yangshoulai/hydra/internal/models"
 	"github.com/yangshoulai/hydra/internal/repository"
 	"github.com/yangshoulai/hydra/internal/service/circuit"
+	"github.com/yangshoulai/hydra/internal/service/proxy"
 	"gorm.io/gorm"
 )
 
@@ -77,6 +78,8 @@ type CreateChannelRequest struct {
 	Weight      int    `json:"weight" binding:"omitempty,min=1,max=1000"`
 	Status      string `json:"status" binding:"omitempty,oneof=active inactive"`
 	Description string `json:"description" binding:"omitempty,max=500"`
+
+	ProxyDefaultHeaders map[string]string `json:"proxy_default_headers"`
 }
 
 // UpdateChannelRequest 更新渠道请求
@@ -87,6 +90,8 @@ type UpdateChannelRequest struct {
 	Weight      int    `json:"weight" binding:"omitempty,min=1,max=1000"`
 	Status      string `json:"status" binding:"omitempty,oneof=active inactive"`
 	Description string `json:"description" binding:"omitempty,max=500"`
+
+	ProxyDefaultHeaders map[string]string `json:"proxy_default_headers"`
 }
 
 // ListChannels 获取渠道列表(分页)
@@ -218,6 +223,12 @@ func (h *ChannelHandler) CreateChannel(c *gin.Context) {
 		return
 	}
 
+	headers, err := proxy.NormalizeDefaultHeaders(req.ProxyDefaultHeaders)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
 	// 创建渠道对象
 	channel := &models.Channel{
 		Name:        req.Name,
@@ -226,6 +237,8 @@ func (h *ChannelHandler) CreateChannel(c *gin.Context) {
 		Weight:      req.Weight,
 		Status:      req.Status,
 		Description: req.Description,
+
+		ProxyDefaultHeaders: headers,
 	}
 
 	// 设置默认值
@@ -351,6 +364,16 @@ func (h *ChannelHandler) UpdateChannel(c *gin.Context) {
 			"error": "channel not found",
 		})
 		return
+	}
+
+	// 未传字段时保留原配置，显式提交空对象时清空。
+	if req.ProxyDefaultHeaders != nil {
+		headers, err := proxy.NormalizeDefaultHeaders(req.ProxyDefaultHeaders)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		channel.ProxyDefaultHeaders = headers
 	}
 
 	// 更新字段

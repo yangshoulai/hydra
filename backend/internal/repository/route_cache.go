@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"maps"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -88,6 +89,7 @@ func cloneChannels(channels []models.Channel) []models.Channel {
 	cloned := make([]models.Channel, len(channels))
 	for i := range channels {
 		cloned[i] = channels[i]
+		cloned[i].ProxyDefaultHeaders = maps.Clone(channels[i].ProxyDefaultHeaders)
 		if len(channels[i].ChannelKeys) > 0 {
 			cloned[i].ChannelKeys = append([]models.ChannelKey(nil), channels[i].ChannelKeys...)
 		}

@@ -50,6 +50,22 @@
                   </n-form-item>
                 </n-grid-item>
                 <n-grid-item span="2 s:2 m:2 l:2">
+                  <n-form-item label="代理默认请求头" path="proxyHeaders">
+                    <div class="form-stack">
+                      <n-dynamic-input
+                        v-model:value="formData.proxyHeaders"
+                        preset="pair"
+                        key-placeholder="请求头名称，例如 User-Agent"
+                        value-placeholder="默认值"
+                        :max="30"
+                      >
+                        <template #create-button-default>添加请求头</template>
+                      </n-dynamic-input>
+                      <p class="form-hint">仅在本渠道转发时补充客户端未发送的字段，已有值保持不变。请勿填写密钥或其他敏感信息。</p>
+                    </div>
+                  </n-form-item>
+                </n-grid-item>
+                <n-grid-item span="2 s:2 m:2 l:2">
                   <n-form-item label="描述" path="description">
                     <n-input v-model:value="formData.description" type="textarea" :autosize="{ minRows: 2, maxRows: 5 }" placeholder="可选描述" />
                   </n-form-item>
@@ -309,6 +325,7 @@ import {
   NButton,
   NDrawer,
   NDrawerContent,
+  NDynamicInput,
   NEmpty,
   NForm,
   NFormItem,
@@ -358,6 +375,7 @@ const formData = reactive({
   name: '',
   base_url: '',
   use_proxy: false,
+  proxyHeaders: [] as { key: string; value: string }[],
   weight: 100,
   status: 'active' as 'active' | 'inactive',
   description: '',
@@ -439,6 +457,7 @@ function resetCreateState() {
   formData.name = ''
   formData.base_url = ''
   formData.use_proxy = false
+  formData.proxyHeaders = []
   formData.weight = 100
   formData.status = 'active'
   formData.description = ''
@@ -674,17 +693,19 @@ function removePendingKey(uid: string) {
 }
 
 watch(
-  () => props.channel,
-  (channel) => {
+  [() => props.channel, () => props.modelValue],
+  ([channel, show]) => {
     if (!channel) {
       resetCreateState()
       return
     }
+    if (!show) return
 
     currentChannelId.value = channel.id
     formData.name = channel.name
     formData.base_url = channel.base_url
     formData.use_proxy = !!channel.use_proxy
+    formData.proxyHeaders = Object.entries(channel.proxy_default_headers ?? {}).map(([key, value]) => ({ key, value }))
     formData.weight = channel.weight
     formData.status = channel.status
     formData.description = channel.description
@@ -693,28 +714,6 @@ watch(
     refreshChannelKeys()
   },
   { immediate: true },
-)
-
-watch(
-  () => props.modelValue,
-  (show) => {
-    if (!show) {
-      if (!props.channel) {
-        resetCreateState()
-      }
-      return
-    }
-
-    if (!props.channel) {
-      resetCreateState()
-      return
-    }
-
-    if (show && props.channel?.id) {
-      currentChannelId.value = props.channel.id
-      refreshChannelKeys()
-    }
-  },
 )
 
 async function refreshChannelKeys() {
@@ -767,6 +766,21 @@ async function handleSubmit() {
     return
   }
 
+  const headers = new Map<string, string>()
+  for (const row of formData.proxyHeaders) {
+    const key = row.key.trim().toLowerCase()
+    const value = row.value.trim()
+    if (!key || !value) {
+      feedback.message?.error('请填写完整的请求头名称和默认值，或移除空行')
+      return
+    }
+    if (headers.has(key)) {
+      feedback.message?.error(`请求头名称重复：${row.key.trim()}`)
+      return
+    }
+    headers.set(key, value)
+  }
+
   saving.value = true
   try {
     let channelId = currentChannelId.value
@@ -776,6 +790,7 @@ async function handleSubmit() {
         name: formData.name,
         base_url: formData.base_url,
         use_proxy: formData.use_proxy,
+        proxy_default_headers: Object.fromEntries(headers),
         weight: formData.weight,
         status: formData.status,
         description: formData.description,
@@ -786,6 +801,7 @@ async function handleSubmit() {
         name: formData.name,
         base_url: formData.base_url,
         use_proxy: formData.use_proxy,
+        proxy_default_headers: Object.fromEntries(headers),
         weight: formData.weight,
         status: formData.status,
         description: formData.description,

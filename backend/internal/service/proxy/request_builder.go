@@ -3,12 +3,14 @@ package proxy
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/yangshoulai/hydra/internal/endpoint"
+	"golang.org/x/net/http/httpguts"
 )
 
 // RequestBuilder 代理请求构建器
@@ -53,7 +55,7 @@ func (rb *RequestBuilder) BuildProxyRequest(
 	}
 
 	// 复制必要的 Headers
-	rb.copyHeaders(c.Request, req)
+	rb.copyHeaders(c.Request, req, routeResult.Channel.ProxyDefaultHeaders)
 
 	// 使用端点的配置方法设置请求头和请求体
 	updatedBody, err := ep.ConfigureRequest(req, routeResult.Key.ChannelKeyValue, routeResult.ChannelModel, modifiedBody)
@@ -71,53 +73,82 @@ func (rb *RequestBuilder) BuildProxyRequest(
 	return req, originalBody, nil
 }
 
-// copyHeaders 尽量复制客户端请求头
-// 仅过滤可能导致代理异常的 hop-by-hop 头以及会与上游鉴权冲突的头
-func (rb *RequestBuilder) copyHeaders(src *http.Request, dst *http.Request) {
-	hopByHop := map[string]struct{}{
-		"connection":          {},
-		"proxy-connection":    {},
-		"keep-alive":          {},
-		"te":                  {},
-		"trailer":             {},
-		"transfer-encoding":   {},
-		"upgrade":             {},
-		"proxy-authorization": {},
-		"proxy-authenticate":  {},
+// 端点负责渠道鉴权，传输层负责连接、长度与压缩协商。
+func skipProxyHeader(lower string) bool {
+	switch lower {
+	case "connection", "proxy-connection", "keep-alive", "te", "trailer",
+		"transfer-encoding", "upgrade", "proxy-authorization", "proxy-authenticate",
+		"authorization", "x-api-key", "x-goog-api-key", "api-key",
+		"host", "content-length", "accept-encoding":
+		return true
 	}
+	return false
+}
 
-	// 连接头里声明的 hop-by-hop 头也要过滤
+func protectedDefaultHeader(lower string) bool {
+	switch lower {
+	case "cookie", "set-cookie", "x-auth-token", "content-type", "content-encoding",
+		"expect", "anthropic-version", "forwarded", "x-real-ip", "cf-connecting-ip":
+		return true
+	}
+	return skipProxyHeader(lower) || strings.HasPrefix(lower, "x-forwarded-") ||
+		strings.HasSuffix(lower, "-api-key") || strings.HasSuffix(lower, "-token") ||
+		strings.HasSuffix(lower, "-secret") || strings.HasSuffix(lower, "-password")
+}
+
+// NormalizeDefaultHeaders 在保存渠道时统一校验，避免大小写不同的同名配置随机覆盖。
+func NormalizeDefaultHeaders(headers map[string]string) (map[string]string, error) {
+	if len(headers) == 0 {
+		return nil, nil
+	}
+	if len(headers) > 30 {
+		return nil, fmt.Errorf("每个渠道最多配置 30 个默认请求头")
+	}
+	result := make(map[string]string, len(headers))
+	for name, value := range headers {
+		if !httpguts.ValidHeaderFieldName(name) || len(name) > 128 {
+			return nil, fmt.Errorf("默认请求头名称无效或超过 128 个字符")
+		}
+		if protectedDefaultHeader(strings.ToLower(name)) {
+			return nil, fmt.Errorf("不允许配置受保护的请求头 %s", name)
+		}
+		name = http.CanonicalHeaderKey(name)
+		if _, exists := result[name]; exists {
+			return nil, fmt.Errorf("默认请求头 %s 重复", name)
+		}
+		if !httpguts.ValidHeaderFieldValue(value) || strings.TrimSpace(value) == "" || len(value) > 2000 {
+			return nil, fmt.Errorf("请求头 %s 的值为空、包含非法字符或超过 2000 字节", name)
+		}
+		result[name] = strings.TrimSpace(value)
+	}
+	return result, nil
+}
+
+// copyHeaders 每次尝试只读取原始客户端头，避免重试时跨渠道继承默认值。
+func (rb *RequestBuilder) copyHeaders(src, dst *http.Request, defaults map[string]string) {
+	// Connection 声明的逐跳字段既不能透传，也不能通过默认配置补回。
+	excluded := make(map[string]bool)
 	for _, value := range src.Header.Values("Connection") {
 		for _, item := range strings.Split(value, ",") {
-			name := strings.ToLower(strings.TrimSpace(item))
-			if name != "" {
-				hopByHop[name] = struct{}{}
-			}
+			excluded[strings.ToLower(strings.TrimSpace(item))] = true
 		}
 	}
-
 	for key, values := range src.Header {
-		lowerKey := strings.ToLower(key)
-		if _, skip := hopByHop[lowerKey]; skip {
-			continue
-		}
-		// 不转发客户端的鉴权头，避免 Hydra Access Token 覆盖渠道 Key
-		// 或被第三方上游优先读取而导致鉴权失败。
-		if lowerKey == "authorization" ||
-			lowerKey == "x-api-key" ||
-			lowerKey == "x-goog-api-key" ||
-			lowerKey == "api-key" {
-			continue
-		}
-		// 不转发 Host/Content-Length，交由 http.Client 自行处理
-		if lowerKey == "host" || lowerKey == "content-length" {
-			continue
-		}
-		// 不转发 Accept-Encoding，避免上游返回压缩响应导致解析异常
-		if lowerKey == "accept-encoding" {
+		lower := strings.ToLower(key)
+		if excluded[lower] || skipProxyHeader(lower) {
 			continue
 		}
 		dst.Header[key] = append([]string(nil), values...)
+		if len(defaults) > 0 {
+			// 按字段是否存在判断，客户端显式传入空值也应保留。
+			excluded[lower] = true
+		}
+	}
+	for key, value := range defaults {
+		lower := strings.ToLower(key)
+		if !excluded[lower] && !protectedDefaultHeader(lower) {
+			dst.Header.Set(key, value)
+		}
 	}
 }
 

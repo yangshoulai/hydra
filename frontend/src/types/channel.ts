@@ -7,6 +7,7 @@ export interface Channel {
   name: string
   base_url: string
   use_proxy: boolean
+  proxy_default_headers?: Record<string, string>
   weight: number
   status: 'active' | 'inactive'
   description: string
@@ -71,6 +72,7 @@ export interface CreateChannelRequest {
   name: string
   base_url: string
   use_proxy?: boolean
+  proxy_default_headers?: Record<string, string>
   weight?: number
   status?: 'active' | 'inactive'
   description?: string
@@ -80,6 +82,7 @@ export interface UpdateChannelRequest {
   name?: string
   base_url?: string
   use_proxy?: boolean
+  proxy_default_headers?: Record<string, string>
   weight?: number
   status?: 'active' | 'inactive'
   description?: string

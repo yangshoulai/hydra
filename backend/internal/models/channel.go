@@ -16,6 +16,9 @@ type Channel struct {
 	Status      string    `gorm:"type:varchar(20);not null;default:'active'" json:"status"` // active, inactive
 	Description string    `gorm:"type:text" json:"description"`
 
+	// 仅用于业务代理，旧渠道未配置时保持原转发行为。
+	ProxyDefaultHeaders map[string]string `gorm:"serializer:json;type:text" json:"proxy_default_headers,omitempty"`
+
 	// 关联
 	ChannelKeys  []ChannelKey         `gorm:"foreignKey:ChannelID;constraint:OnDelete:CASCADE" json:"channel_keys,omitempty"`
 	ModelConfigs []ChannelModelConfig `gorm:"foreignKey:ChannelID;constraint:OnDelete:CASCADE" json:"model_configs,omitempty"`
