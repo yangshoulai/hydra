@@ -3,18 +3,22 @@ package proxy
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 
 	"github.com/gin-gonic/gin"
 	"github.com/yangshoulai/hydra/internal/endpoint"
+	"github.com/yangshoulai/hydra/internal/service/config"
 	"golang.org/x/net/http/httpguts"
 )
 
 // RequestBuilder 代理请求构建器
-type RequestBuilder struct{}
+type RequestBuilder struct {
+	// 档案和测试 UA 随系统配置整体替换，转发时仅读取当前快照。
+	profiles atomic.Pointer[map[string]map[string]string]
+}
 
 // NewRequestBuilder 创建请求构建器
 func NewRequestBuilder() *RequestBuilder {
@@ -55,7 +59,15 @@ func (rb *RequestBuilder) BuildProxyRequest(
 	}
 
 	// 复制必要的 Headers
-	rb.copyHeaders(c.Request, req, routeResult.Channel.ProxyDefaultHeaders)
+	defaults := routeResult.Channel.ProxyDefaultHeaders
+	if id := routeResult.Channel.ProxyHeaderProfileID; id != nil {
+		// 档案删除后不再填充，也不回退到其他档案。
+		defaults = nil
+		if profiles := rb.profiles.Load(); profiles != nil {
+			defaults = (*profiles)[*id]
+		}
+	}
+	rb.copyHeaders(c.Request, req, defaults)
 
 	// 使用端点的配置方法设置请求头和请求体
 	updatedBody, err := ep.ConfigureRequest(req, routeResult.Key.ChannelKeyValue, routeResult.ChannelModel, modifiedBody)
@@ -96,32 +108,30 @@ func protectedDefaultHeader(lower string) bool {
 		strings.HasSuffix(lower, "-secret") || strings.HasSuffix(lower, "-password")
 }
 
-// NormalizeDefaultHeaders 在保存渠道时统一校验，避免大小写不同的同名配置随机覆盖。
-func NormalizeDefaultHeaders(headers map[string]string) (map[string]string, error) {
-	if len(headers) == 0 {
-		return nil, nil
+// 与模型测试一致，档案内的 User-Agent 优先于系统测试 UA。
+func (rb *RequestBuilder) setHeaderProfiles(userAgent string, profiles []config.ModelTestClientHeaderProfile) {
+	defaults := make(map[string]map[string]string, len(profiles)+1)
+	defaults[""] = make(map[string]string)
+	for _, profile := range profiles {
+		if profile.ID == "" {
+			continue
+		}
+		headers := make(map[string]string, len(profile.Headers)+1)
+		for key, value := range profile.Headers {
+			if value != "" && httpguts.ValidHeaderFieldName(key) && httpguts.ValidHeaderFieldValue(value) && !protectedDefaultHeader(strings.ToLower(key)) {
+				headers[http.CanonicalHeaderKey(key)] = value
+			}
+		}
+		defaults[profile.ID] = headers
 	}
-	if len(headers) > 30 {
-		return nil, fmt.Errorf("每个渠道最多配置 30 个默认请求头")
+	if userAgent != "" && httpguts.ValidHeaderFieldValue(userAgent) {
+		for _, headers := range defaults {
+			if _, exists := headers["User-Agent"]; !exists {
+				headers["User-Agent"] = userAgent
+			}
+		}
 	}
-	result := make(map[string]string, len(headers))
-	for name, value := range headers {
-		if !httpguts.ValidHeaderFieldName(name) || len(name) > 128 {
-			return nil, fmt.Errorf("默认请求头名称无效或超过 128 个字符")
-		}
-		if protectedDefaultHeader(strings.ToLower(name)) {
-			return nil, fmt.Errorf("不允许配置受保护的请求头 %s", name)
-		}
-		name = http.CanonicalHeaderKey(name)
-		if _, exists := result[name]; exists {
-			return nil, fmt.Errorf("默认请求头 %s 重复", name)
-		}
-		if !httpguts.ValidHeaderFieldValue(value) || strings.TrimSpace(value) == "" || len(value) > 2000 {
-			return nil, fmt.Errorf("请求头 %s 的值为空、包含非法字符或超过 2000 字节", name)
-		}
-		result[name] = strings.TrimSpace(value)
-	}
-	return result, nil
+	rb.profiles.Store(&defaults)
 }
 
 // copyHeaders 每次尝试只读取原始客户端头，避免重试时跨渠道继承默认值。

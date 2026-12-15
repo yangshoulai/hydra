@@ -16,7 +16,9 @@ type Channel struct {
 	Status      string    `gorm:"type:varchar(20);not null;default:'active'" json:"status"` // active, inactive
 	Description string    `gorm:"type:text" json:"description"`
 
-	// 仅用于业务代理，旧渠道未配置时保持原转发行为。
+	// nil 不启用档案，空字符串与模型测试默认选项一致，仅使用测试 UA。
+	ProxyHeaderProfileID *string `gorm:"type:text" json:"proxy_header_profile_id"`
+	// 兼容 2.5.1 手填配置，显式切换到档案或关闭补充时清空。
 	ProxyDefaultHeaders map[string]string `gorm:"serializer:json;type:text" json:"proxy_default_headers,omitempty"`
 
 	// 关联

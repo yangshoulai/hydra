@@ -40,9 +40,12 @@ export function parseModelTestClientHeaderProfiles(value?: string): ModelTestCli
   }
 }
 
-export function buildModelTestClientHeaderProfileOptions(profiles: ModelTestClientHeaderProfile[]) {
+export function buildModelTestClientHeaderProfileOptions(
+  profiles: ModelTestClientHeaderProfile[],
+  defaultLabel = '默认（不附加客户端请求头）',
+) {
   return [
-    { label: '默认（不附加客户端请求头）', value: '' },
+    { label: defaultLabel, value: '' },
     ...profiles.map((profile) => ({
       label: `${profile.name}（${Object.keys(profile.headers).length} 个请求头）`,
       value: profile.id,

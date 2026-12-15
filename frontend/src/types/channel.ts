@@ -7,7 +7,8 @@ export interface Channel {
   name: string
   base_url: string
   use_proxy: boolean
-  proxy_default_headers?: Record<string, string>
+  proxy_header_profile_id?: string | null
+  proxy_default_headers?: Record<string, string> // 仅兼容 2.5.1 已保存的配置
   weight: number
   status: 'active' | 'inactive'
   description: string
@@ -72,7 +73,7 @@ export interface CreateChannelRequest {
   name: string
   base_url: string
   use_proxy?: boolean
-  proxy_default_headers?: Record<string, string>
+  proxy_header_profile_id?: string | null
   weight?: number
   status?: 'active' | 'inactive'
   description?: string
@@ -82,7 +83,7 @@ export interface UpdateChannelRequest {
   name?: string
   base_url?: string
   use_proxy?: boolean
-  proxy_default_headers?: Record<string, string>
+  proxy_header_profile_id?: string | null
   weight?: number
   status?: 'active' | 'inactive'
   description?: string

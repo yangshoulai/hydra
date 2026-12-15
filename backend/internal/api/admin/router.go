@@ -30,7 +30,7 @@ func RegisterRoutes(
 
 	// 创建 handlers
 	authHandler := NewAuthHandler(authService, logger, notificationSvc)
-	channelHandler := NewChannelHandler(repos.ChannelRepo, repos.ModelConfigRepo, repos.ChannelKeyRepo, db, logger, circuitManager)
+	channelHandler := NewChannelHandler(repos.ChannelRepo, repos.ModelConfigRepo, repos.ChannelKeyRepo, db, logger, circuitManager, settingService)
 	channelKeyHandler := NewChannelKeyHandler(repos.ChannelKeyRepo, repos.ChannelRepo, healthCheckService, circuitManager, logger)
 	modelConfigHandler := NewChannelModelHandler(repos.ModelConfigRepo, repos.ChannelRepo, logger, circuitManager)
 	modelSyncHandler := NewModelSyncHandler(syncService, services.ModelTestService, logger)

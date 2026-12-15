@@ -502,7 +502,7 @@
           <div class="setting-row setting-row--block">
             <div class="setting-row__info">
               <div class="setting-row__label">测试请求 User-Agent</div>
-              <div class="setting-row__desc">用于渠道模型测试、模型同步、渠道健康检查的统一请求头。</div>
+              <div class="setting-row__desc">用于模型测试、模型同步和渠道健康检查。启用代理请求头档案的渠道也会用它补充缺失的 User-Agent。</div>
             </div>
             <div class="setting-row__control setting-row__control--block">
               <n-input
@@ -518,7 +518,7 @@
           <div class="setting-row setting-row--block">
             <div class="setting-row__info">
               <div class="setting-row__label">客户端请求头配置档案</div>
-              <div class="setting-row__desc">模型测试、模型同步和渠道健康检查可选用的请求头档案。</div>
+              <div class="setting-row__desc">模型测试和渠道代理可选择这些档案。修改档案内容后，已绑定的渠道自动生效。</div>
             </div>
             <div class="setting-row__control setting-row__control--block">
               <div class="header-profiles">
@@ -546,7 +546,7 @@
                   </div>
                 </article>
                 <n-button size="small" dashed :disabled="headerProfiles.length >= 20" @click="addHeaderProfile">+ 添加请求头档案</n-button>
-                <div class="header-profiles__hint form-hint">用于模型测试、模型同步和健康检查的附加请求头。Authorization、Content-Type、Host 等受保护请求头由系统自动处理；最多保存 20 个档案，每个档案最多 30 个请求头。</div>
+                <div class="header-profiles__hint form-hint">渠道按档案 ID 关联。修改 ID 或删除档案后，关联渠道将停止补充请求头。最多保存 20 个档案，每个档案最多 30 个请求头。</div>
               </div>
             </div>
           </div>

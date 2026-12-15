@@ -156,6 +156,7 @@ func NewProxyService(
 		requestLogRecorder: requestLogRecorder,
 	}
 	svc.debugModeEnabled.Store(settingService.GetBool(context.Background(), models.SettingLogDebugEnabled, false))
+	svc.reloadHeaderProfiles(context.Background())
 	svc.updateStreamIdleTimeout(config.StreamIdleTimeout)
 	svc.updateTotalTimeout(config.TotalTimeout)
 	svc.updateMaxResponseBytes(config.MaxResponseBytes)
@@ -334,6 +335,8 @@ func (ps *ProxyService) OnConfigChanged(ctx context.Context, category string) {
 		ps.reloadLoggingConfig(ctx)
 	case "proxy":
 		ps.reloadProxyConfig(ctx)
+	case "model_test":
+		ps.reloadHeaderProfiles(ctx)
 	}
 }
 
@@ -393,6 +396,11 @@ func (ps *ProxyService) handleRouteFailure(c *gin.Context, proxyCtx *ProxyContex
 // =============================================================================
 // 配置热更新
 // =============================================================================
+
+func (ps *ProxyService) reloadHeaderProfiles(ctx context.Context) {
+	ctx = ps.settingService.Snapshot(ctx)
+	ps.requestBuilder.setHeaderProfiles(ps.settingService.GetModelTestUserAgent(ctx), ps.settingService.GetModelTestClientHeaderProfiles(ctx))
+}
 
 func (ps *ProxyService) reloadLoggingConfig(ctx context.Context) {
 	ps.debugModeEnabled.Store(ps.settingService.GetBool(ctx, models.SettingLogDebugEnabled, false))

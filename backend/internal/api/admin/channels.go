@@ -1,16 +1,18 @@
 package admin
 
 import (
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/yangshoulai/hydra/internal/models"
 	"github.com/yangshoulai/hydra/internal/repository"
 	"github.com/yangshoulai/hydra/internal/service/circuit"
-	"github.com/yangshoulai/hydra/internal/service/proxy"
+	"github.com/yangshoulai/hydra/internal/service/config"
 	"gorm.io/gorm"
 )
 
@@ -22,6 +24,7 @@ type ChannelHandler struct {
 	db              *gorm.DB
 	logger          *slog.Logger
 	circuitManager  *circuit.CircuitManager
+	settings        *config.SettingService
 }
 
 // NewChannelHandler 创建渠道处理器
@@ -32,6 +35,7 @@ func NewChannelHandler(
 	db *gorm.DB,
 	logger *slog.Logger,
 	circuitManager *circuit.CircuitManager,
+	settings *config.SettingService,
 ) *ChannelHandler {
 	return &ChannelHandler{
 		channelRepo:     channelRepo,
@@ -40,6 +44,7 @@ func NewChannelHandler(
 		db:              db,
 		logger:          logger,
 		circuitManager:  circuitManager,
+		settings:        settings,
 	}
 }
 
@@ -79,7 +84,7 @@ type CreateChannelRequest struct {
 	Status      string `json:"status" binding:"omitempty,oneof=active inactive"`
 	Description string `json:"description" binding:"omitempty,max=500"`
 
-	ProxyDefaultHeaders map[string]string `json:"proxy_default_headers"`
+	ProxyHeaderProfileID json.RawMessage `json:"proxy_header_profile_id"`
 }
 
 // UpdateChannelRequest 更新渠道请求
@@ -91,7 +96,7 @@ type UpdateChannelRequest struct {
 	Status      string `json:"status" binding:"omitempty,oneof=active inactive"`
 	Description string `json:"description" binding:"omitempty,max=500"`
 
-	ProxyDefaultHeaders map[string]string `json:"proxy_default_headers"`
+	ProxyHeaderProfileID json.RawMessage `json:"proxy_header_profile_id"`
 }
 
 // ListChannels 获取渠道列表(分页)
@@ -200,6 +205,27 @@ func (h *ChannelHandler) ListChannels(c *gin.Context) {
 	})
 }
 
+// 未传字段时保留原配置。null 关闭补充，"" 使用测试 UA，其余值引用系统档案。
+func (h *ChannelHandler) applyHeaderProfile(c *gin.Context, channel *models.Channel, raw json.RawMessage) bool {
+	if raw == nil {
+		return true
+	}
+	var id *string
+	if err := json.Unmarshal(raw, &id); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请求头档案 ID 格式无效"})
+		return false
+	}
+	if id != nil && *id != "" {
+		if _, ok := h.settings.GetModelTestClientHeaderProfile(c.Request.Context(), *id); !ok || strings.TrimSpace(*id) != *id {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "请求头档案不存在，请重新选择"})
+			return false
+		}
+	}
+	channel.ProxyHeaderProfileID = id
+	channel.ProxyDefaultHeaders = nil
+	return true
+}
+
 // CreateChannel 创建渠道
 // @Summary 创建渠道
 // @Description 创建新的渠道
@@ -223,12 +249,6 @@ func (h *ChannelHandler) CreateChannel(c *gin.Context) {
 		return
 	}
 
-	headers, err := proxy.NormalizeDefaultHeaders(req.ProxyDefaultHeaders)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return
-	}
-
 	// 创建渠道对象
 	channel := &models.Channel{
 		Name:        req.Name,
@@ -237,8 +257,9 @@ func (h *ChannelHandler) CreateChannel(c *gin.Context) {
 		Weight:      req.Weight,
 		Status:      req.Status,
 		Description: req.Description,
-
-		ProxyDefaultHeaders: headers,
+	}
+	if !h.applyHeaderProfile(c, channel, req.ProxyHeaderProfileID) {
+		return
 	}
 
 	// 设置默认值
@@ -366,14 +387,8 @@ func (h *ChannelHandler) UpdateChannel(c *gin.Context) {
 		return
 	}
 
-	// 未传字段时保留原配置，显式提交空对象时清空。
-	if req.ProxyDefaultHeaders != nil {
-		headers, err := proxy.NormalizeDefaultHeaders(req.ProxyDefaultHeaders)
-		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-			return
-		}
-		channel.ProxyDefaultHeaders = headers
+	if !h.applyHeaderProfile(c, channel, req.ProxyHeaderProfileID) {
+		return
 	}
 
 	// 更新字段

@@ -50,18 +50,16 @@
                   </n-form-item>
                 </n-grid-item>
                 <n-grid-item span="2 s:2 m:2 l:2">
-                  <n-form-item label="代理默认请求头" path="proxyHeaders">
+                  <n-form-item label="代理请求头档案" path="headerProfile">
                     <div class="form-stack">
-                      <n-dynamic-input
-                        v-model:value="formData.proxyHeaders"
-                        preset="pair"
-                        key-placeholder="请求头名称，例如 User-Agent"
-                        value-placeholder="默认值"
-                        :max="30"
-                      >
-                        <template #create-button-default>添加请求头</template>
-                      </n-dynamic-input>
-                      <p class="form-hint">仅在本渠道转发时补充客户端未发送的字段，已有值保持不变。请勿填写密钥或其他敏感信息。</p>
+                      <n-select
+                        v-model:value="formData.headerProfile"
+                        :options="headerProfileOptions"
+                        :loading="loadingProfiles"
+                        :disabled="loadingProfiles || saving"
+                        placeholder="请选择系统设置中的请求头档案"
+                      />
+                      <p class="form-hint">{{ headerProfileHint }}</p>
                     </div>
                   </n-form-item>
                 </n-grid-item>
@@ -325,7 +323,6 @@ import {
   NButton,
   NDrawer,
   NDrawerContent,
-  NDynamicInput,
   NEmpty,
   NForm,
   NFormItem,
@@ -342,8 +339,10 @@ import {
   NText,
   NTooltip,
 } from 'naive-ui'
-import type { Channel, ChannelKey, CreateChannelRequest, UpdateChannelRequest } from '@/types/channel'
+import type { Channel, ChannelKey, CreateChannelRequest } from '@/types/channel'
 import { channelApi } from '@/services/channelService'
+import { settingsService } from '@/services/settingsService'
+import { buildModelTestClientHeaderProfileOptions, parseModelTestClientHeaderProfiles, type ModelTestClientHeaderProfile } from '@/utils/modelTestClientHeaders'
 import { toastApiError } from '@/utils/error'
 import { feedback } from '@/services/feedback'
 
@@ -371,15 +370,67 @@ const currentChannelId = ref(0)
 const channelKeys = ref<ChannelKey[]>([])
 const manualGroups = ref<string[]>(['Default'])
 
+// 档案 ID 为字符串，数字仅表示下拉框中的本地选项，避免与用户设置的 ID 冲突。
+const noHeaders = 0
+const legacyHeaders = -1
+type HeaderChoice = string | typeof noHeaders | typeof legacyHeaders
+const savedHeaderProfile = ref<HeaderChoice>(noHeaders)
+const profiles = ref<ModelTestClientHeaderProfile[]>([])
+const loadingProfiles = ref(false)
+const profilesFailed = ref(false)
+
 const formData = reactive({
   name: '',
   base_url: '',
   use_proxy: false,
-  proxyHeaders: [] as { key: string; value: string }[],
+  headerProfile: noHeaders as HeaderChoice,
   weight: 100,
   status: 'active' as 'active' | 'inactive',
   description: '',
 })
+
+const headerProfileOptions = computed(() => {
+  const saved = savedHeaderProfile.value
+  const options = buildModelTestClientHeaderProfileOptions(profiles.value, '默认（仅使用测试 User-Agent）')
+  const choices: { label: string; value: HeaderChoice; disabled?: boolean }[] = [
+    { label: '不补充请求头', value: noHeaders },
+    ...options,
+  ]
+  if (saved === legacyHeaders) {
+    choices.push({ label: '沿用 2.5.1 已保存的请求头', value: legacyHeaders })
+  } else if (saved && !options.some(option => option.value === saved)) {
+    const label = loadingProfiles.value || profilesFailed.value ? saved : `档案已失效（${saved}）`
+    choices.push({ label, value: saved, disabled: true })
+  }
+  return choices
+})
+
+const headerProfileHint = computed(() => {
+  const selected = formData.headerProfile
+  if (selected === legacyHeaders) return '当前沿用旧配置。切换选项并保存后将清除原手填请求头。'
+  if (profilesFailed.value) return '档案加载失败，原选择已保留。请重新打开渠道重试。'
+  if (selected && !loadingProfiles.value && !profiles.value.some(item => item.id === selected)) {
+    return '系统设置中找不到此档案，当前不补充请求头。请重新选择。'
+  }
+  return '选择档案后仅补充客户端缺失的请求头。档案未指定 User-Agent 时使用系统设置中的测试 User-Agent。'
+})
+
+watch(visible, async (show, _, onCleanup) => {
+  if (!show) return
+  let cancelled = false
+  onCleanup(() => { cancelled = true })
+  loadingProfiles.value = true
+  profilesFailed.value = false
+  profiles.value = []
+  try {
+    const setting = await settingsService.getSetting('model_test_client_header_profiles')
+    if (!cancelled) profiles.value = parseModelTestClientHeaderProfiles(setting.value)
+  } catch {
+    if (!cancelled) profilesFailed.value = true
+  } finally {
+    if (!cancelled) loadingProfiles.value = false
+  }
+}, { immediate: true })
 
 type GroupedKeyItem =
   | {
@@ -457,7 +508,8 @@ function resetCreateState() {
   formData.name = ''
   formData.base_url = ''
   formData.use_proxy = false
-  formData.proxyHeaders = []
+  formData.headerProfile = noHeaders
+  savedHeaderProfile.value = noHeaders
   formData.weight = 100
   formData.status = 'active'
   formData.description = ''
@@ -705,7 +757,9 @@ watch(
     formData.name = channel.name
     formData.base_url = channel.base_url
     formData.use_proxy = !!channel.use_proxy
-    formData.proxyHeaders = Object.entries(channel.proxy_default_headers ?? {}).map(([key, value]) => ({ key, value }))
+    savedHeaderProfile.value = channel.proxy_header_profile_id ??
+      (Object.keys(channel.proxy_default_headers ?? {}).length ? legacyHeaders : noHeaders)
+    formData.headerProfile = savedHeaderProfile.value
     formData.weight = channel.weight
     formData.status = channel.status
     formData.description = channel.description
@@ -766,47 +820,28 @@ async function handleSubmit() {
     return
   }
 
-  const headers = new Map<string, string>()
-  for (const row of formData.proxyHeaders) {
-    const key = row.key.trim().toLowerCase()
-    const value = row.value.trim()
-    if (!key || !value) {
-      feedback.message?.error('请填写完整的请求头名称和默认值，或移除空行')
-      return
-    }
-    if (headers.has(key)) {
-      feedback.message?.error(`请求头名称重复：${row.key.trim()}`)
-      return
-    }
-    headers.set(key, value)
+  const choice = formData.headerProfile
+  const payload: CreateChannelRequest = {
+    name: formData.name,
+    base_url: formData.base_url,
+    use_proxy: formData.use_proxy,
+    weight: formData.weight,
+    status: formData.status,
+    description: formData.description,
+  }
+  // 编辑其他字段时不改动原绑定，尤其是旧配置或暂时无法加载的档案。
+  if (choice !== legacyHeaders && (!isEdit.value || choice !== savedHeaderProfile.value)) {
+    payload.proxy_header_profile_id = choice === noHeaders ? null : choice
   }
 
   saving.value = true
   try {
     let channelId = currentChannelId.value
-
     if (isEdit.value && channelId > 0) {
-      const updatePayload: UpdateChannelRequest = {
-        name: formData.name,
-        base_url: formData.base_url,
-        use_proxy: formData.use_proxy,
-        proxy_default_headers: Object.fromEntries(headers),
-        weight: formData.weight,
-        status: formData.status,
-        description: formData.description,
-      }
-      await channelApi.update(channelId, updatePayload)
+      await channelApi.update(channelId, payload)
+      savedHeaderProfile.value = choice
     } else {
-      const createPayload: CreateChannelRequest = {
-        name: formData.name,
-        base_url: formData.base_url,
-        use_proxy: formData.use_proxy,
-        proxy_default_headers: Object.fromEntries(headers),
-        weight: formData.weight,
-        status: formData.status,
-        description: formData.description,
-      }
-      const created = await channelApi.create(createPayload)
+      const created = await channelApi.create(payload)
       channelId = created.id
       currentChannelId.value = created.id
     }
