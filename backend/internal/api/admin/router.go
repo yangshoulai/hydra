@@ -36,10 +36,10 @@ func RegisterRoutes(
 	modelSyncHandler := NewModelSyncHandler(syncService, services.ModelTestService, logger)
 	dashboardHandler := NewDashboardHandler(dashboardService)
 	settingsHandler := NewSettingsHandler(logger, repos.SystemSettingRepo, settingService, notificationSvc)
-	tokensHandler := NewTokensHandler(logger, repos.AccessTokenRepo)
+	tokensHandler := NewTokensHandler(logger, repos.AccessTokenRepo, repos.RequestLogRepo, services.QuotaManager)
 	modelHandler := NewModelHandler(modelService, services.ModelCatalogService, repos.ModelCatalogRepo, logger)
 	endpointHandler := NewEndpointHandler()
-	requestLogHandler := NewRequestLogHandler(repos.RequestLogRepo, logger, services.ProxyService.AttemptLogStore())
+	requestLogHandler := NewRequestLogHandler(repos.RequestLogRepo, logger, services.ProxyService.AttemptLogStore(), services.ModelTestService)
 
 	// 注册路由
 	adminAPI := router.Group("/admin/api")
@@ -64,6 +64,7 @@ func RegisterRoutes(
 
 			// 端点管理
 			protected.GET("/endpoints", endpointHandler.GetEndpoints)
+			protected.GET("/endpoints/conversions", endpointHandler.GetConversions)
 
 			channelHandler.RegisterRoutes(protected)
 			channelKeyHandler.RegisterRoutes(protected)
@@ -75,6 +76,9 @@ func RegisterRoutes(
 			modelHandler.RegisterRoutes(protected)
 			requestLogHandler.RegisterRoutes(protected)
 			NewSystemToolsHandler(components).RegisterRoutes(protected)
+			NewCircuitEventHandler(repos.CircuitEventRepo).RegisterRoutes(protected)
+			NewChannelBalanceHandler(repos.ChannelRepo, services.BalanceService).RegisterRoutes(protected)
+			NewConfigTransferHandler(components).RegisterRoutes(protected)
 		}
 	}
 	logger.Info("管理后台路由注册成功", slog.String("prefix", "/admin/api"))

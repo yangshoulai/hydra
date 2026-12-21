@@ -72,12 +72,19 @@ const (
 	SettingModelCatalogSyncInterval = "model_catalog_sync_interval_hours"
 	SettingModelCatalogSourceURL    = "model_catalog_source_url"
 
+	// Metrics
+	SettingMetricsEnabled = "metrics_enabled"
+	SettingMetricsToken   = "metrics_token"
+
 	// Notification
 	SettingNotificationEnabled          = "notification_enabled"
 	SettingNotificationChannel          = "notification_channel"
 	SettingNotificationEvents           = "notification_events"
 	SettingNotificationTelegramBotToken = "notification_telegram_bot_token"
 	SettingNotificationTelegramChatID   = "notification_telegram_chat_id"
+	SettingNotificationWebhookURL       = "notification_webhook_url"
+	SettingNotificationWebhookFormat    = "notification_webhook_format"
+	SettingNotificationWebhookSecret    = "notification_webhook_secret"
 )
 
 const DefaultModelTestUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) CherryStudio/1.7.13 Chrome/140.0.7339.249 Electron/38.7.0 Safari/537.36"
@@ -111,10 +118,38 @@ const DefaultModelCatalogSourceURL = "https://models.dev/api.json"
 
 const (
 	NotificationChannelTelegram = "telegram"
+	NotificationChannelWebhook  = "webhook"
+)
+
+// Webhook 消息格式
+const (
+	WebhookFormatGeneric  = "generic"
+	WebhookFormatFeishu   = "feishu"
+	WebhookFormatWeCom    = "wecom"
+	WebhookFormatDingTalk = "dingtalk"
 )
 
 const (
 	NotificationEventCircuitBreaker      = "circuit_breaker"
 	NotificationEventAdminLogin          = "admin_login"
 	NotificationEventAdminPasswordChange = "admin_password_change"
+	NotificationEventRouteUnavailable    = "route_unavailable"
+	NotificationEventTokenBudget         = "token_budget"
+	NotificationEventRecorderDropped     = "recorder_dropped"
+	NotificationEventCatalogSyncFailed   = "model_catalog_sync_failed"
+	NotificationEventKeyBalanceLow       = "key_balance_low"
+	NotificationEventDailySummary        = "daily_summary"
 )
+
+// SupportedNotificationEvents 可订阅的通知事件
+var SupportedNotificationEvents = []string{
+	NotificationEventCircuitBreaker,
+	NotificationEventAdminLogin,
+	NotificationEventAdminPasswordChange,
+	NotificationEventRouteUnavailable,
+	NotificationEventTokenBudget,
+	NotificationEventRecorderDropped,
+	NotificationEventCatalogSyncFailed,
+	NotificationEventKeyBalanceLow,
+	NotificationEventDailySummary,
+}

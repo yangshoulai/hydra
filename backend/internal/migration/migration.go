@@ -36,6 +36,7 @@ func RunMigrations(db *gorm.DB) error {
 		&models.RequestLogDetail{},
 		&models.RequestLogAttempt{},
 		&models.RequestUsageRecord{},
+		&models.CircuitEvent{},
 	); err != nil {
 		return fmt.Errorf("初始化数据库表结构失败: %w", err)
 	}

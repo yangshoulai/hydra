@@ -33,6 +33,10 @@ type RequestLogFilter struct {
 	IsStream        *bool
 	FailureStage    string
 	MinDurationMS   int64
+	MinFirstMS      int64 // 首字延迟下限
+	FailureType     string
+	FailureScope    string
+	StatusCode      int
 	Model           string
 	ChannelID       uint
 	AccessTokenID   uint
@@ -52,6 +56,7 @@ type RequestLogFull struct {
 	Detail           *models.RequestLogDetail    `json:"detail"`
 	Attempts         []*models.RequestLogAttempt `json:"attempts"`
 	HasClientLogFile bool                        `json:"has_client_log_file"`
+	HasRequestBody   bool                        `json:"has_request_body"`
 }
 
 // RequestLogSummary 请求日志聚合总览
@@ -215,6 +220,18 @@ func (r *RequestLogRepository) List(ctx context.Context, filter *RequestLogFilte
 	if filter.MinDurationMS > 0 {
 		q = q.Where("duration_ms >= ?", filter.MinDurationMS)
 	}
+	if filter.MinFirstMS > 0 {
+		q = q.Where("first_content_ms >= ?", filter.MinFirstMS)
+	}
+	if filter.FailureType != "" {
+		q = q.Where("failure_type = ?", filter.FailureType)
+	}
+	if filter.FailureScope != "" {
+		q = q.Where("failure_scope = ?", filter.FailureScope)
+	}
+	if filter.StatusCode > 0 {
+		q = q.Where("status_code = ?", filter.StatusCode)
+	}
 	if filter.Model != "" {
 		q = q.Where("model = ?", filter.Model)
 	}
@@ -262,6 +279,8 @@ func (r *RequestLogRepository) List(ctx context.Context, filter *RequestLogFilte
 		switch strings.ToLower(filter.SortBy) {
 		case "duration_ms":
 			col = "duration_ms"
+		case "first_content_ms":
+			col = "first_content_ms"
 		case "created_at":
 			col = "created_at"
 		}

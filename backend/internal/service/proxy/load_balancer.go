@@ -7,6 +7,7 @@ import (
 	"github.com/yangshoulai/hydra/internal/models"
 	"github.com/yangshoulai/hydra/internal/repository"
 	"github.com/yangshoulai/hydra/internal/service/circuit"
+	"github.com/yangshoulai/hydra/internal/service/convert"
 )
 
 // RouteResult 路由结果
@@ -18,6 +19,8 @@ type RouteResult struct {
 	Model         string             // 统一模型名
 	ModelWeight   int                // 模型配置权重
 	KeyGroups     []string           // 模型配置对应的密钥分组
+	// UpstreamEndpointType 上游实际协议；与客户端端点不同时需要协议转换，空表示同协议
+	UpstreamEndpointType string
 
 	KeyProbeAcquired         bool // 是否领取了 Key half-open 探测名额
 	ModelConfigProbeAcquired bool // 是否领取了模型配置 half-open 探测名额
@@ -135,12 +138,19 @@ func (lb *LoadBalancer) routeWithExclusions(
 		if len(preference) > 0 {
 			preferred = preference[0]
 		}
-		selectedCandidate := preferredCandidate(modelCandidates, preferred)
+		// 严格会话（如 previous_response_id）必须回到原路由，可跨优先级层；
+		// 非严格的会话偏好只在当前最高优先级层内生效，主渠道恢复后流量会回到主渠道。
+		topTier := topPriorityCandidates(modelCandidates)
+		preferredPool := topTier
+		if preferred != nil && preferred.Strict {
+			preferredPool = modelCandidates
+		}
+		selectedCandidate := preferredCandidate(preferredPool, preferred)
 		if selectedCandidate == nil {
 			if preferred != nil && preferred.Strict && preferred.ChannelID > 0 {
 				return nil, ErrSessionRouteUnavailable
 			}
-			selectedCandidate = lb.modelRouter.RouteModel(modelCandidates, traceID)
+			selectedCandidate = lb.modelRouter.RouteModel(topTier, traceID)
 		}
 		if selectedCandidate == nil {
 			return nil, ErrNoAvailableRoute
@@ -150,6 +160,7 @@ func (lb *LoadBalancer) routeWithExclusions(
 		if !ok {
 			return nil, ErrNoAvailableRoute
 		}
+		routeResult.UpstreamEndpointType = upstreamEndpointType(selectedCandidate.config, endpointType)
 		if preferred != nil && preferred.ChannelID == routeResult.Channel.ID {
 			for _, key := range selectedCandidate.keys {
 				if key.ID == preferred.KeyID {
@@ -395,4 +406,56 @@ func preferredCandidate(candidates []*modelRouteCandidate, preferred *routeAffin
 		return nil
 	}
 	return sameChannel
+}
+
+// topPriorityCandidates 返回优先级最高的一层候选（输入为空时返回空）。
+func topPriorityCandidates(candidates []*modelRouteCandidate) []*modelRouteCandidate {
+	if len(candidates) == 0 {
+		return candidates
+	}
+	top := candidates[0].config.Priority
+	uniform := true
+	for _, candidate := range candidates[1:] {
+		if candidate.config.Priority != top {
+			uniform = false
+			if candidate.config.Priority > top {
+				top = candidate.config.Priority
+			}
+		}
+	}
+	if uniform {
+		return candidates
+	}
+	result := make([]*modelRouteCandidate, 0, len(candidates))
+	for _, candidate := range candidates {
+		if candidate.config.Priority == top {
+			result = append(result, candidate)
+		}
+	}
+	return result
+}
+
+// upstreamEndpointType 返回模型配置为该客户端协议声明的上游协议（仅限支持的转换组合）
+func upstreamEndpointType(config models.ChannelModelConfig, clientType string) string {
+	upstream := config.ProtocolMap[clientType]
+	if upstream == "" || upstream == clientType || !convert.IsSupported(clientType, upstream) {
+		return ""
+	}
+	return upstream
+}
+
+// converterFor 返回本次路由需要使用的协议转换器
+func (r *RouteResult) converterFor(clientType string) (convert.Converter, bool) {
+	if r == nil || r.UpstreamEndpointType == "" {
+		return nil, false
+	}
+	return convert.Get(clientType, r.UpstreamEndpointType)
+}
+
+// upstreamProtocol 上游响应实际使用的协议（用于用量解析）
+func (r *RouteResult) upstreamProtocol(clientType string) string {
+	if r != nil && r.UpstreamEndpointType != "" {
+		return r.UpstreamEndpointType
+	}
+	return clientType
 }

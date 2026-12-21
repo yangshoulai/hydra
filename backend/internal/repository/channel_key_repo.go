@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/yangshoulai/hydra/internal/models"
 	"gorm.io/gorm"
@@ -161,4 +162,32 @@ func (r *ChannelKeyRepository) CountByChannelIDAndStatus(ctx context.Context, ch
 	}
 
 	return result, nil
+}
+
+// UpdateBalance 只更新余额相关列，避免覆盖并发修改的其它字段
+func (r *ChannelKeyRepository) UpdateBalance(ctx context.Context, id uint, balance *float64, currency, errMsg string, checkedAt time.Time) error {
+	return r.db.WithContext(ctx).Model(&models.ChannelKey{}).Where("id = ?", id).Updates(map[string]any{
+		"balance":            balance,
+		"balance_currency":   currency,
+		"balance_error":      errMsg,
+		"balance_checked_at": checkedAt,
+	}).Error
+}
+
+// DeleteByIDs 在单个事务内删除多个密钥；任一 ID 不存在时整体失败
+func (r *ChannelKeyRepository) DeleteByIDs(ctx context.Context, ids []uint) error {
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var count int64
+		if err := tx.Model(&models.ChannelKey{}).Where("id IN ?", ids).Count(&count).Error; err != nil {
+			return err
+		}
+		if int(count) != len(ids) {
+			return gorm.ErrRecordNotFound
+		}
+		return tx.Where("id IN ?", ids).Delete(&models.ChannelKey{}).Error
+	})
+	if err == nil {
+		touchRouteDataVersion()
+	}
+	return err
 }

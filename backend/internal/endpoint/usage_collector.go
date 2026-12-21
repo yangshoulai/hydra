@@ -103,6 +103,14 @@ func (c *UsageCollector) ObserveJSON(data []byte) {
 			c.invalid = "原始用量扩展字段超过采集上限"
 		}
 	}
+	// 部分 Rerank 服务（SiliconFlow、Cohere 兼容实现）把 token 用量放在 meta.tokens
+	if c.protocol == TypeRerank && len(c.raw) == 0 {
+		if meta, ok := target["meta"].(map[string]any); ok {
+			if tokens, ok := meta["tokens"].(map[string]any); ok {
+				mergeUsage(c.raw, tokens)
+			}
+		}
+	}
 }
 
 // 扩展字段累计超限时只保留归一化所需的标量；同时裁剪嵌套扩展字段。
@@ -183,6 +191,19 @@ func (c *UsageCollector) Result() *TokenUsage {
 	}
 	u.InputTokens = count(c.raw, inputKey)
 	u.OutputTokens = count(c.raw, outputKey)
+	if c.protocol == TypeOpenAIEmbeddings || c.protocol == TypeRerank {
+		// 只有输入的协议：输入取 prompt_tokens / input_tokens / total_tokens，输出缺省为 0
+		for _, key := range []string{"prompt_tokens", "input_tokens", "total_tokens"} {
+			if n := count(c.raw, key); n != nil {
+				u.InputTokens = n
+				break
+			}
+		}
+		if u.OutputTokens == nil {
+			zero := int64(0)
+			u.OutputTokens = &zero
+		}
+	}
 	inputDetails, _ := c.raw["input_tokens_details"].(map[string]any)
 	if inputDetails == nil {
 		inputDetails, _ = c.raw["prompt_tokens_details"].(map[string]any)

@@ -31,6 +31,9 @@ type CircuitManager struct {
 
 	keyBreakers         map[uint]*ChannelKeyBreaker
 	modelConfigBreakers map[uint]*ChannelModelConfigBreaker
+
+	eventRepo *repository.CircuitEventRepository
+	eventHook func(models.CircuitEvent)
 }
 
 // BreakerSnapshot 熔断器状态快照
@@ -43,6 +46,65 @@ type BreakerSnapshot struct {
 	LastFailure   time.Time `json:"last_failure"`
 	CoolingEndsAt time.Time `json:"cooling_ends_at"`
 	RemainingSec  int64     `json:"remaining_sec"`
+}
+
+// SetEventRepository 设置熔断事件持久化仓储（可选）。
+func (m *CircuitManager) SetEventRepository(repo *repository.CircuitEventRepository) {
+	m.eventRepo = repo
+}
+
+// SetEventHook 设置事件回调（例如 Prometheus 计数），回调必须是非阻塞的。
+func (m *CircuitManager) SetEventHook(hook func(models.CircuitEvent)) {
+	m.eventHook = hook
+}
+
+// recordEvent 异步写入熔断事件；事件只在状态切换时产生，量级很小。
+func (m *CircuitManager) recordEvent(event models.CircuitEvent) {
+	if event.CreatedAt.IsZero() {
+		event.CreatedAt = time.Now().UTC()
+	}
+	if event.TraceID == "-" {
+		event.TraceID = ""
+	}
+	if len(event.Reason) > 500 {
+		event.Reason = event.Reason[:500]
+	}
+	if m.eventHook != nil {
+		m.eventHook(event)
+	}
+	if m.eventRepo == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if err := m.eventRepo.Create(ctx, &event); err != nil {
+			m.logger.Warn("写入熔断事件失败", slog.String("error", err.Error()))
+		}
+	}()
+}
+
+// RecordManualClear 记录管理员手动清除熔断。
+func (m *CircuitManager) RecordManualClear(kind string, targetID uint, channelID uint) {
+	m.recordEvent(models.CircuitEvent{Kind: kind, TargetID: targetID, ChannelID: channelID, Event: models.CircuitEventManualClear, Reason: "管理员手动清除"})
+}
+
+// BlockKeyUntil 按上游 Retry-After 暂停 Key 路由，直到 until。
+func (m *CircuitManager) BlockKeyUntil(keyID uint, channelID uint, channelName string, until time.Time, reason string, traceID string) {
+	if keyID == 0 || !until.After(time.Now()) {
+		return
+	}
+	breaker := m.GetKeyBreaker(keyID)
+	if !breaker.BlockUntil(until) {
+		return
+	}
+	u := until.UTC()
+	m.logger.Debug("密钥按上游限流提示暂停",
+		slog.String("trace_id", traceID),
+		slog.Uint64("key_id", uint64(keyID)),
+		slog.Time("until", u),
+	)
+	m.recordEvent(models.CircuitEvent{Kind: "key", TargetID: keyID, ChannelID: channelID, ChannelName: channelName, Event: models.CircuitEventRateLimited, Reason: reason, TraceID: traceID, Until: &u})
 }
 
 // NewCircuitManager 创建熔断器管理器
@@ -195,6 +257,7 @@ func (m *CircuitManager) RecordKeySuccess(keyID uint, traceID ...string) {
 	keyBreaker := m.GetKeyBreaker(keyID)
 	oldState := keyBreaker.RecordSuccess()
 	if oldState != KeyStateActive {
+		m.recordEvent(models.CircuitEvent{Kind: "key", TargetID: keyID, ChannelID: keyBreaker.channelID, Event: models.CircuitEventRecovered, Reason: "调用成功", TraceID: normalizeTraceID(traceID...)})
 		m.notifyCircuitBreaker(notificationService.Event{Type: models.NotificationEventCircuitBreaker, Title: "密钥已恢复", Fields: []notificationService.Field{{Name: "对象", Value: "密钥 #" + strconv.FormatUint(uint64(keyID), 10)}, {Name: "结果", Value: "调用成功，已退出熔断状态"}}, CreatedAt: time.Now()})
 	}
 }
@@ -219,6 +282,7 @@ func (m *CircuitManager) RecordKeyHardFailure(keyID uint, channelID uint, channe
 	}
 
 	if oldState != KeyStateInactive && newState == KeyStateInactive {
+		m.recordEvent(models.CircuitEvent{Kind: "key", TargetID: keyID, ChannelID: channelID, ChannelName: channelName, Event: models.CircuitEventInactive, FailureCount: failureCount, Reason: errMsg, TraceID: trace})
 		m.notifyCircuitBreaker(notificationService.Event{
 			Type:      models.NotificationEventCircuitBreaker,
 			Title:     "密钥已停用",
@@ -261,6 +325,7 @@ func (m *CircuitManager) RecordKeySoftFailure(keyID uint, channelID uint, channe
 	}
 
 	if oldState != KeyStateCooling && newState == KeyStateCooling {
+		m.recordEvent(models.CircuitEvent{Kind: "key", TargetID: keyID, ChannelID: channelID, ChannelName: channelName, Event: models.CircuitEventCooling, FailureCount: failureCount, Reason: errMsg, TraceID: trace})
 		m.notifyCircuitBreaker(notificationService.Event{
 			Type:      models.NotificationEventCircuitBreaker,
 			Title:     "密钥进入熔断冷却",
@@ -282,6 +347,7 @@ func (m *CircuitManager) RecordModelConfigSuccess(modelConfigID uint, channelID 
 	breaker := m.GetModelConfigBreaker(modelConfigID, channelID)
 	oldState := breaker.RecordSuccess()
 	if oldState != ModelConfigStateActive {
+		m.recordEvent(models.CircuitEvent{Kind: "model", TargetID: modelConfigID, ChannelID: channelID, Event: models.CircuitEventRecovered, Reason: "调用成功", TraceID: normalizeTraceID(traceID...)})
 		m.notifyCircuitBreaker(notificationService.Event{Type: models.NotificationEventCircuitBreaker, Title: "模型配置已恢复", Fields: []notificationService.Field{{Name: "对象", Value: "模型配置 #" + strconv.FormatUint(uint64(modelConfigID), 10)}, {Name: "结果", Value: "调用成功，已退出冷却状态"}}, CreatedAt: time.Now()})
 	}
 }
@@ -314,6 +380,7 @@ func (m *CircuitManager) RecordModelConfigFailure(modelConfigID uint, channelID 
 	}
 
 	if oldState != ModelConfigStateCooling && newState == ModelConfigStateCooling {
+		m.recordEvent(models.CircuitEvent{Kind: "model", TargetID: modelConfigID, ChannelID: channelID, ChannelName: channelName, Model: model, ChannelModel: channelModel, Event: models.CircuitEventCooling, FailureCount: failureCount, Reason: errMsg, TraceID: trace})
 		m.notifyCircuitBreaker(notificationService.Event{
 			Type:      models.NotificationEventCircuitBreaker,
 			Title:     "代理渠道进入熔断冷却",
@@ -369,6 +436,13 @@ func (m *CircuitManager) SnapshotBreakers() []BreakerSnapshot {
 		breaker.mu.RLock()
 		state := breaker.state
 		if state == KeyStateActive {
+			if remaining := remainingSeconds(now, breaker.blockedUntil); remaining > 0 {
+				result = append(result, BreakerSnapshot{
+					Kind: "key", ID: breaker.keyID, ChannelID: breaker.channelID, State: "rate_limited",
+					FailureCount: breaker.failureCount, LastFailure: breaker.lastFailure,
+					CoolingEndsAt: breaker.blockedUntil, RemainingSec: remaining,
+				})
+			}
 			breaker.mu.RUnlock()
 			continue
 		}

@@ -125,7 +125,23 @@ type AccessToken struct {
 	CompletionTokens int64 `gorm:"not null;default:0" json:"completion_tokens"`
 	// CostUSD 累计估算费用（美元），仅统计价格与用量均已知的调用
 	CostUSD float64 `gorm:"column:cost_usd;not null;default:0" json:"cost_usd"`
+
+	// 配额与限流（0 / nil 表示不限制）
+	// BudgetUSD 预算上限（美元），按 BudgetPeriod 统计周期内的估算费用判断
+	BudgetUSD *float64 `gorm:"column:budget_usd" json:"budget_usd"`
+	// BudgetPeriod 预算周期：total（累计）/ monthly（自然月）/ daily（自然日，UTC）
+	BudgetPeriod   string `gorm:"type:varchar(10);not null;default:'total'" json:"budget_period"`
+	RPMLimit       int    `gorm:"column:rpm_limit;not null;default:0" json:"rpm_limit"`
+	TPMLimit       int    `gorm:"column:tpm_limit;not null;default:0" json:"tpm_limit"`
+	MaxConcurrency int    `gorm:"column:max_concurrency;not null;default:0" json:"max_concurrency"`
 }
+
+// 令牌预算周期
+const (
+	BudgetPeriodTotal   = "total"
+	BudgetPeriodMonthly = "monthly"
+	BudgetPeriodDaily   = "daily"
+)
 
 // TableName 指定表名
 func (a *AccessToken) TableName() string {

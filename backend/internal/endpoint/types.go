@@ -7,4 +7,10 @@ const (
 	TypeOpenAIImagesGenerations = "OpenAIImagesGenerations"
 	TypeOpenAIImagesEdits       = "OpenAIImagesEdits"
 	TypeAnthropicMessages       = "AnthropicMessages"
+
+	TypeOpenAIEmbeddings          = "OpenAIEmbeddings"
+	TypeOpenAIAudioSpeech         = "OpenAIAudioSpeech"
+	TypeOpenAIAudioTranscriptions = "OpenAIAudioTranscriptions"
+	TypeOpenAIAudioTranslations   = "OpenAIAudioTranslations"
+	TypeRerank                    = "Rerank"
 )

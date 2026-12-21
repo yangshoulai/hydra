@@ -114,6 +114,23 @@ export interface RequestLogFull {
   detail: RequestLogDetail | null
   attempts: RequestLogAttempt[]
   has_client_log_file: boolean
+  /** 是否保存了原始请求体（调试模式产生，可重放） */
+  has_request_body?: boolean
+}
+
+export interface ReplayResult {
+  success: boolean
+  status_code: number
+  latency_ms: number
+  channel_id: number
+  channel_name: string
+  channel_model: string
+  upstream_url: string
+  upstream_type: string
+  message: string
+  response_headers: Record<string, string>
+  response_body: string
+  truncated: boolean
 }
 
 export interface RequestLogListParams {
@@ -121,6 +138,10 @@ export interface RequestLogListParams {
  is_stream?: boolean
  failure_stage?: string
  min_duration_ms?: number
+  min_first_content_ms?: number
+  failure_type?: string
+  failure_scope?: string
+  status_code?: number
   page?: number
   page_size?: number
   start_at_ms?: number
@@ -133,7 +154,7 @@ export interface RequestLogListParams {
   has_retry?: 'true' | 'false' | ''
   trace_id?: string
   client_ip?: string
-  sort_by?: 'created_at' | 'duration_ms'
+  sort_by?: 'created_at' | 'duration_ms' | 'first_content_ms'
   sort_order?: 'asc' | 'desc'
 }
 
@@ -169,6 +190,26 @@ class RequestLogService {
     link.download = `${traceID}_${attempt}.log`
     link.click()
     URL.revokeObjectURL(url)
+  }
+
+  /** 按筛选条件导出 CSV（最多 5 万行） */
+  async exportCSV(params: RequestLogListParams): Promise<void> {
+    const { page: _page, page_size: _size, ...filters } = params
+    const res = await apiClient.get<Blob>('/admin/api/request-logs/export', { params: filters, responseType: 'blob' })
+    const url = URL.createObjectURL(res.data)
+    const link = document.createElement('a')
+    link.href = url
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '')
+    link.download = `request-logs-${stamp}.csv`
+    link.click()
+    URL.revokeObjectURL(url)
+  }
+
+  async replay(traceID: string, modelConfigID: number): Promise<ReplayResult> {
+    const res = await apiClient.post<{ data: ReplayResult }>(`/admin/api/request-logs/${encodeURIComponent(traceID)}/replay`, {
+      model_config_id: modelConfigID,
+    })
+    return res.data.data
   }
 
   async delete(ids: number[]): Promise<DeleteRequestLogsResponse> {

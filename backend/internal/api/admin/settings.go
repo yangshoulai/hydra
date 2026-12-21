@@ -229,6 +229,9 @@ type TestNotificationRequest struct {
 	Channel          string `json:"channel" binding:"required"`
 	TelegramBotToken string `json:"telegram_bot_token"`
 	TelegramChatID   string `json:"telegram_chat_id"`
+	WebhookURL       string `json:"webhook_url"`
+	WebhookFormat    string `json:"webhook_format"`
+	WebhookSecret    string `json:"webhook_secret"`
 }
 
 // TestNotification 测试通知渠道
@@ -262,10 +265,19 @@ func (h *SettingsHandler) TestNotification(c *gin.Context) {
 			})
 			return
 		}
+	case models.NotificationChannelWebhook:
+		if err := h.notificationSvc.TestWebhook(c.Request.Context(), req.WebhookURL, req.WebhookFormat, req.WebhookSecret); err != nil {
+			h.logger.Warn("测试 Webhook 通知失败", slog.String("error", err.Error()))
+			c.JSON(http.StatusBadGateway, gin.H{
+				"error":   "Failed to send test notification",
+				"message": err.Error(),
+			})
+			return
+		}
 	default:
 		c.JSON(http.StatusBadRequest, gin.H{
 			"error":   "Unsupported notification channel",
-			"message": "通知渠道当前仅支持 telegram",
+			"message": "通知渠道仅支持 telegram 或 webhook",
 		})
 		return
 	}
@@ -291,7 +303,10 @@ func (h *SettingsHandler) RegisterRoutes(router *gin.RouterGroup) {
 func safeSettingValueForAdminLog(key, value string) string {
 	switch key {
 	case models.SettingSecurityJWTSecret,
-		models.SettingNotificationTelegramBotToken:
+		models.SettingNotificationTelegramBotToken,
+		models.SettingNotificationWebhookSecret,
+		models.SettingNotificationWebhookURL,
+		models.SettingMetricsToken:
 		if value == "" {
 			return ""
 		}

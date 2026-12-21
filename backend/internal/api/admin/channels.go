@@ -84,7 +84,11 @@ type CreateChannelRequest struct {
 	Status      string `json:"status" binding:"omitempty,oneof=active inactive"`
 	Description string `json:"description" binding:"omitempty,max=500"`
 
-	ProxyHeaderProfileID json.RawMessage `json:"proxy_header_profile_id"`
+	ProxyHeaderProfileID json.RawMessage   `json:"proxy_header_profile_id"`
+	BodyRules            []models.BodyRule `json:"body_rules"`
+	BalanceProvider      string            `json:"balance_provider"`
+	BalanceThreshold     *float64          `json:"balance_threshold"`
+	BalanceAutoDisable   bool              `json:"balance_auto_disable"`
 }
 
 // UpdateChannelRequest 更新渠道请求
@@ -96,7 +100,13 @@ type UpdateChannelRequest struct {
 	Status      string `json:"status" binding:"omitempty,oneof=active inactive"`
 	Description string `json:"description" binding:"omitempty,max=500"`
 
-	ProxyHeaderProfileID json.RawMessage `json:"proxy_header_profile_id"`
+	ProxyHeaderProfileID json.RawMessage    `json:"proxy_header_profile_id"`
+	BodyRules            *[]models.BodyRule `json:"body_rules"`
+	BalanceProvider      *string            `json:"balance_provider"`
+	BalanceThreshold     *float64           `json:"balance_threshold"`
+	BalanceAutoDisable   *bool              `json:"balance_auto_disable"`
+	// ClearBalanceThreshold 为 true 时清空余额告警阈值（BalanceThreshold 为空无法区分“不修改”）
+	ClearBalanceThreshold bool `json:"clear_balance_threshold"`
 }
 
 // ListChannels 获取渠道列表(分页)
@@ -261,6 +271,19 @@ func (h *ChannelHandler) CreateChannel(c *gin.Context) {
 	if !h.applyHeaderProfile(c, channel, req.ProxyHeaderProfileID) {
 		return
 	}
+	rules, err := models.ValidateBodyRules(req.BodyRules)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	channel.BodyRules = rules
+	if !validBalanceProvider(req.BalanceProvider) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "不支持的余额查询方式"})
+		return
+	}
+	channel.BalanceProvider = req.BalanceProvider
+	channel.BalanceThreshold = req.BalanceThreshold
+	channel.BalanceAutoDisable = req.BalanceAutoDisable
 
 	// 设置默认值
 	if channel.Weight == 0 {
@@ -411,6 +434,29 @@ func (h *ChannelHandler) UpdateChannel(c *gin.Context) {
 	if req.Description != "" {
 		channel.Description = req.Description
 	}
+	if req.BodyRules != nil {
+		rules, err := models.ValidateBodyRules(*req.BodyRules)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		channel.BodyRules = rules
+	}
+	if req.BalanceProvider != nil {
+		if !validBalanceProvider(*req.BalanceProvider) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "不支持的余额查询方式"})
+			return
+		}
+		channel.BalanceProvider = *req.BalanceProvider
+	}
+	if req.BalanceThreshold != nil {
+		channel.BalanceThreshold = req.BalanceThreshold
+	} else if req.ClearBalanceThreshold {
+		channel.BalanceThreshold = nil
+	}
+	if req.BalanceAutoDisable != nil {
+		channel.BalanceAutoDisable = *req.BalanceAutoDisable
+	}
 
 	// 保存更新
 	if err := h.channelRepo.Update(c.Request.Context(), channel); err != nil {
@@ -558,6 +604,7 @@ func (h *ChannelHandler) GetChannelsByModel(c *gin.Context) {
 		ConfigID      uint     `json:"config_id"`
 		ConfigStatus  string   `json:"config_status"`
 		Weight        int      `json:"weight"`
+		Priority      int      `json:"priority"`
 		ChannelID     uint     `json:"channel_id"`
 		ChannelName   string   `json:"channel_name"`
 		ChannelStatus string   `json:"channel_status"`
@@ -572,6 +619,7 @@ func (h *ChannelHandler) GetChannelsByModel(c *gin.Context) {
 				ConfigID:      config.ID,
 				ConfigStatus:  config.Status,
 				Weight:        config.Weight,
+				Priority:      config.Priority,
 				ChannelID:     config.ChannelID,
 				ChannelName:   config.Channel.Name,
 				ChannelStatus: config.Channel.Status,
@@ -597,4 +645,16 @@ func (h *ChannelHandler) RegisterRoutes(r *gin.RouterGroup) {
 
 	// 模型相关路由
 	r.GET("/models/:id/channels", h.GetChannelsByModel)
+}
+
+func validBalanceProvider(provider string) bool {
+	if provider == "" {
+		return true
+	}
+	for _, item := range models.SupportedBalanceProviders {
+		if item == provider {
+			return true
+		}
+	}
+	return false
 }

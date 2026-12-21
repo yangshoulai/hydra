@@ -12,7 +12,7 @@
     <div class="panel-card__body">
       <n-alert v-if="error" type="error" :bordered="false">{{ error }}</n-alert>
       <n-empty v-else-if="trend && !models.length" description="区间内没有可展示的模型用量" />
-      <n-data-table v-else-if="tableView" :data="trend?.rows || []" :columns="columns" :pagination="{ pageSize: 10 }" :scroll-x="990" />
+      <n-data-table v-else-if="tableView" :locale="{ emptyText: '所选时间范围内暂无用量' }" :data="trend?.rows || []" :columns="columns" :pagination="{ pageSize: 10 }" :scroll-x="990" />
       <div v-show="!tableView && models.length > 0" ref="chartElement" class="model-usage-chart" role="img" aria-label="按日期和模型展示 Token 用量折线图，可切换数据表" />
       <p v-if="dimension === 'cost_usd'" class="form-hint">费用按调用发生时模型管理中的价格估算（美元，非渠道实际结算价）；模型未定价或输入/输出未完整上报的调用不计入。</p>
       <p v-if="unknownRequests" class="form-hint">{{ unknownRequests }} 次请求的用量不完整，已知部分仍计入；空缺数据不会填成 0。</p>

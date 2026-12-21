@@ -56,3 +56,30 @@ func TestClassifyResponseErrorPreservesFullBodyForDebugLog(t *testing.T) {
 		t.Fatalf("分类后响应体长度为 %d，期望 %d", len(got), len(body))
 	}
 }
+
+func TestClassifyHTTPErrorStatusTable(t *testing.T) {
+	fc := NewFailureClassifier()
+	cases := []struct {
+		status int
+		typ    FailureType
+		scope  FailureScope
+	}{
+		{200, FailureTypeNone, FailureScopeNone},
+		{400, FailureTypeSoft, FailureScopeNone},
+		{401, FailureTypeSoft, FailureScopeKey},
+		{402, FailureTypeSoft, FailureScopeKey},
+		{404, FailureTypeModelNotFound, FailureScopeModelConfig},
+		{408, FailureTypeSoft, FailureScopeModelConfig},
+		{413, FailureTypeSoft, FailureScopeNone},
+		{422, FailureTypeSoft, FailureScopeNone},
+		{429, FailureTypeSoft, FailureScopeKey},
+		{500, FailureTypeSoft, FailureScopeModelConfig},
+		{503, FailureTypeSoft, FailureScopeModelConfig},
+	}
+	for _, tc := range cases {
+		typ, scope, _ := fc.ClassifyHTTPError(tc.status)
+		if typ != tc.typ || scope != tc.scope {
+			t.Errorf("status %d: got (%s,%s), want (%s,%s)", tc.status, typ, scope, tc.typ, tc.scope)
+		}
+	}
+}

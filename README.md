@@ -15,6 +15,14 @@ Hydra 是一个面向个人使用的 AI 渠道中转网关，提供统一模型�
 - **代理请求头档案**：在「渠道管理」中新建或编辑渠道，可选择不补充、仅使用测试 User-Agent，或引用「系统设置 → 模型测试」中的档案。客户端已发送的字段优先（含空值和多值），其次采用档案，最后用测试 User-Agent 补齐缺失的 UA。修改档案内容即时生效，删除或更改档案 ID 后停止补充。2.5.1 的手填配置保留到主动切换并保存为止。
 - **模型测试**：使用独立的测试 User-Agent 和可选请求头档案，先测试非流式，失败且端点支持时再测试流式
 - **结构化日志**：slog + lumberjack 滚动，便于聚合分析
+- **优先级与协议转换**：渠道模型可设优先级（高优先级全部不可用才降级）；Anthropic Messages 与 OpenAI Chat 可双向转换（含流式），让只支持一种协议的渠道服务两类客户端
+- **请求体改写**：按渠道配置强制设置、缺省填充、删除字段或限制数值上下限（如 `max_tokens`）
+- **上游限流感知**：识别 `Retry-After` 等限流头，让密钥按上游给出的时间冷却；413/422 不再触发熔断
+- **令牌配额**：每个访问令牌可设费用预算（累计/每月/每天）、RPM、TPM 与最大并发，超限返回 429，并提供用量明细
+- **余额查询**：支持 OpenAI 兼容（one-api/new-api）、OpenRouter、DeepSeek、硅基流动、Moonshot，低于阈值通知或自动停用密钥
+- **诊断工具**：请求日志按失败类型/状态码/首字延迟筛选并导出 CSV，调试模式下可重放请求；熔断事件时间线；首字延迟与输出速度统计；Prometheus `/metrics`
+- **通知**：Telegram 与 Webhook（通用 JSON / 飞书 / 企业微信 / 钉钉），覆盖熔断、无可用路由、令牌预算、余额不足、写入丢弃、模型库同步失败与每日摘要
+- **便捷运维**：渠道克隆与批量操作、配置包导入导出、⌘K 全局搜索
 
 ## 界面预览
 
@@ -145,6 +153,10 @@ make docker-build DOCKER_PLATFORM=linux/amd64,linux/arm64 DOCKER_OUTPUT=--push
 | `POST /v1/chat/completions` | OpenAI Chat Completions |
 | `POST /v1/responses` | OpenAI Responses |
 | `POST /v1/messages` | Anthropic Messages |
+| `POST /v1/embeddings` | OpenAI Embeddings |
+| `POST /v1/audio/speech` | OpenAI 语音合成 |
+| `POST /v1/audio/transcriptions`、`/v1/audio/translations` | OpenAI 语音识别 / 翻译 |
+| `POST /v1/rerank` | Rerank（Jina / SiliconFlow / vLLM 等通用格式） |
 | `GET /v1/models` | 模型列表 |
 
 ## 开发命令
@@ -153,8 +165,8 @@ make docker-build DOCKER_PLATFORM=linux/amd64,linux/arm64 DOCKER_OUTPUT=--push
 # 后端测试
 cd backend && go test ./...
 
-# 前端构建
-cd frontend && pnpm run build
+# 前端检查、单测与构建
+cd frontend && pnpm lint && pnpm test && pnpm run build
 ```
 
 ## 会话粘滞

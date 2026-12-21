@@ -52,3 +52,28 @@ func TestUsageCollectorBoundsNestedExtensions(t *testing.T) {
 		t.Fatalf("裁剪时应保留已知用量并标明截断：%+v", u)
 	}
 }
+
+func TestUsageInputOnlyProtocols(t *testing.T) {
+	cases := []struct {
+		protocol string
+		body     string
+		input    int64
+	}{
+		{TypeOpenAIEmbeddings, `{"data":[{"embedding":[0.1]}],"usage":{"prompt_tokens":8,"total_tokens":8}}`, 8},
+		{TypeRerank, `{"results":[{"index":0}],"usage":{"total_tokens":12}}`, 12},
+		{TypeRerank, `{"results":[{"index":0}],"meta":{"tokens":{"input_tokens":5,"output_tokens":0}}}`, 5},
+	}
+	for _, tc := range cases {
+		u := ParseUsage(tc.protocol, tc.body, false)
+		if u.Status != "reported" || u.InputTokens == nil || *u.InputTokens != tc.input || u.OutputTokens == nil || *u.OutputTokens != 0 {
+			t.Fatalf("%s %s: unexpected usage %+v", tc.protocol, tc.body, u)
+		}
+	}
+}
+
+func TestSilentWAVHeader(t *testing.T) {
+	wav := silentWAV(1)
+	if string(wav[:4]) != "RIFF" || string(wav[8:12]) != "WAVE" || len(wav) != 44+32000 {
+		t.Fatalf("unexpected wav header/len: %q %d", wav[:12], len(wav))
+	}
+}

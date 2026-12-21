@@ -19,7 +19,8 @@ import type {
   SyncResult,
   ApplySyncRequest,
   ApplySyncResponse,
-  TestModelResponse
+  TestModelResponse,
+  BalanceResult,
 } from '../types/channel'
 
 export const channelApi = {
@@ -150,6 +151,7 @@ export const channelApi = {
     endpointTypes?: string[],
     keyGroups?: string[],
     testPrompt?: string,
+    extra?: { priority?: number; protocol_map?: Record<string, string> },
   ): Promise<ChannelModelConfig> {
     const response = await apiClient.post<ChannelModelConfig>(
       '/admin/api/channel-models',
@@ -161,6 +163,8 @@ export const channelApi = {
         endpoint_types: endpointTypes || ['OpenAIChatCompletions'],
         key_groups: keyGroups || ['Default'],
         test_prompt: testPrompt || '',
+        priority: extra?.priority ?? 0,
+        protocol_map: extra?.protocol_map || {},
       }
     )
     return response.data
@@ -238,6 +242,36 @@ export const channelApi = {
   async getChannelsByModel(modelId: number): Promise<ModelRelatedChannelInfo[]> {
     const response = await apiClient.get<ModelRelatedChannelInfo[]>(`/admin/api/models/${modelId}/channels`)
     return response.data
+  },
+
+  /**
+   * 克隆渠道（复制基础信息与模型配置，不含密钥；新渠道默认停用）
+   */
+  async clone(id: number, name: string): Promise<Channel> {
+    const response = await apiClient.post<{ data: Channel }>(`/admin/api/channels/${id}/clone`, { name })
+    return response.data.data
+  },
+
+  /**
+   * 批量启用 / 停用 / 设置权重
+   */
+  async batch(ids: number[], action: 'enable' | 'disable' | 'set_weight', weight?: number): Promise<void> {
+    await apiClient.post('/admin/api/channels/batch', { ids, action, weight })
+  },
+
+  /**
+   * 批量删除密钥
+   */
+  async batchDeleteKeys(ids: number[]): Promise<void> {
+    await apiClient.post('/admin/api/channel-keys/batch-delete', { ids })
+  },
+
+  /**
+   * 立即查询渠道所有启用密钥的余额
+   */
+  async refreshBalance(channelId: number): Promise<BalanceResult[]> {
+    const response = await apiClient.post<{ data: BalanceResult[] }>(`/admin/api/channels/${channelId}/balance/refresh`)
+    return response.data.data
   },
 
   /**

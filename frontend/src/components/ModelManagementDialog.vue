@@ -57,6 +57,7 @@
         </header>
         <div class="panel-card__body">
           <n-data-table
+            :locale="{ emptyText: loading ? '加载中...' : '还没有模型配置，可同步上游模型或手动添加' }"
             :columns="columns"
             :data="displayModels"
             :loading="loading"
@@ -64,7 +65,7 @@
             v-model:checked-row-keys="checkedKeys"
             :pagination="pagination"
             :single-line="false"
-            :scroll-x="1240"
+            :scroll-x="1360"
           />
         </div>
       </section>
@@ -107,6 +108,22 @@
             :max-tag-count="2"
             placeholder="请选择密钥分组"
           />
+        </n-form-item>
+        <n-form-item v-if="convertibleEndpointTypes.length" label="协议转换">
+          <div class="form-stack protocol-map-editor">
+            <div v-for="clientType in convertibleEndpointTypes" :key="clientType" class="protocol-map-row">
+              <n-text depth="2" class="protocol-map-row__label">{{ endpointName(clientType) }}</n-text>
+              <n-select
+                :value="configEditor.protocol_map[clientType] || null"
+                size="small"
+                clearable
+                :options="conversionOptions(clientType)"
+                placeholder="直连（不转换）"
+                @update:value="(value: string | null) => setProtocolMap(clientType, value)"
+              />
+            </div>
+            <p class="form-hint">客户端按左侧协议调用时，网关转换为所选协议发往上游，响应再转换回来。</p>
+          </div>
         </n-form-item>
         <n-form-item label="模型测试提示词（可选）">
           <n-input
@@ -258,7 +275,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, h, nextTick, reactive, ref, watch } from 'vue'
+import { computed, h, nextTick, reactive, ref, watch, type Component, type VNodeChild } from 'vue'
 import {
   type DataTableColumns,
   type FormInst,
@@ -304,6 +321,8 @@ import type { EndpointInfo } from '@/types/endpoint'
 import { createModelTestResultItem, formatTestResultSummary } from '@/utils/modelTest'
 import { getErrorMessage, toastApiError } from '@/utils/error'
 import { feedback } from '@/services/feedback'
+import { useEndpointStore } from '@/stores/endpoint'
+import { cleanProtocolMap, sameProtocolMap } from '@/utils/protocolMap'
 import { buildModelTestClientHeaderProfileOptions, parseModelTestClientHeaderProfiles } from '@/utils/modelTestClientHeaders'
 
 interface Props {
@@ -317,6 +336,8 @@ interface ModelDisplayType {
   channel_model: string
   model: string
   weight: number
+  priority: number
+  protocol_map: Record<string, string>
   endpoint_types: string[]
   key_groups: string[]
   test_prompt: string
@@ -362,6 +383,8 @@ const checkedKeys = ref<string[]>([])
 
 const modelEditMap = ref<Record<string, string>>({})
 const weightEditMap = ref<Record<string, number>>({})
+const priorityEditMap = ref<Record<string, number>>({})
+const protocolMapEditMap = ref<Record<string, Record<string, string>>>({})
 const endpointTypesEditMap = ref<Record<string, string[]>>({})
 const keyGroupsEditMap = ref<Record<string, string[]>>({})
 const testPromptEditMap = ref<Record<string, string>>({})
@@ -403,6 +426,7 @@ const quickCreateModelRules: FormRules = {
 }
 
 const configEditor = reactive({
+  protocol_map: {} as Record<string, string>,
   endpoint_types: [] as string[],
   key_groups: [] as string[],
   test_prompt: '',
@@ -483,6 +507,8 @@ const displayModels = computed<ModelDisplayType[]>(() => {
         channel_model: config.channel_model,
         model: modelEditMap.value[config.channel_model] || config.model,
         weight: weightEditMap.value[config.channel_model] || config.weight || channelWeight.value,
+        priority: priorityEditMap.value[config.channel_model] ?? config.priority ?? 0,
+        protocol_map: protocolMapEditMap.value[config.channel_model] || config.protocol_map || {},
         endpoint_types: endpointTypes,
         key_groups: keyGroupsEditMap.value[config.channel_model] || config.key_groups || ['Default'],
         test_prompt: testPromptEditMap.value[config.channel_model] ?? config.test_prompt ?? '',
@@ -510,6 +536,8 @@ const displayModels = computed<ModelDisplayType[]>(() => {
       item.existing_config?.key_groups ||
       ['Default']
     const testPrompt = testPromptEditMap.value[item.channel_model] ?? item.existing_config?.test_prompt ?? ''
+    const priority = priorityEditMap.value[item.channel_model] ?? item.existing_config?.priority ?? 0
+    const protocolMap = protocolMapEditMap.value[item.channel_model] || item.existing_config?.protocol_map || {}
 
     const status: ModelDisplayType['status'] =
       item.type === 'existing' ? 'configured' : item.type === 'added' ? 'to_add' : 'to_remove'
@@ -519,6 +547,8 @@ const displayModels = computed<ModelDisplayType[]>(() => {
       channel_model: item.channel_model,
       model,
       weight,
+      priority,
+      protocol_map: protocolMap,
       endpoint_types: endpointTypes,
       key_groups: keyGroups,
       test_prompt: testPrompt,
@@ -588,7 +618,6 @@ const columns: DataTableColumns<ModelDisplayType> = [
                         size: 'tiny',
                         quaternary: true,
                         circle: true,
-                        type: 'info',
                         'aria-label': `新增统一模型 ${row.channel_model}`,
                         onClick: () => openQuickCreateModelDialog(row),
                       },
@@ -633,6 +662,28 @@ const columns: DataTableColumns<ModelDisplayType> = [
         style: { width: '100%' },
         onUpdateValue: (value: number | null) => {
           weightEditMap.value[row.key] = value && value > 0 ? value : row.weight
+        },
+      }),
+  },
+  {
+    title: () =>
+      h(NTooltip, null, {
+        trigger: () => h('span', null, '优先级'),
+        default: () => '数值越大越优先；同一模型只在最高优先级的可用渠道间按权重分配，全部不可用时才降级',
+      }),
+    key: 'priority',
+    width: 120,
+    align: 'center',
+    render: (row) =>
+      h(NInputNumber, {
+        value: priorityEditMap.value[row.key] ?? row.priority,
+        size: 'small',
+        min: -100,
+        max: 100,
+        precision: 0,
+        style: { width: '100%' },
+        onUpdateValue: (value: number | null) => {
+          priorityEditMap.value[row.key] = value ?? 0
         },
       }),
   },
@@ -689,7 +740,6 @@ const columns: DataTableColumns<ModelDisplayType> = [
               tooltip: '编辑端点/分组/测试提示词',
               ariaLabel: `编辑模型 ${row.channel_model} 的端点、分组和测试提示词`,
               icon: SettingsOutline,
-              type: 'info',
               onClick: () => openConfigDialog(row),
             }),
           ],
@@ -703,12 +753,11 @@ const columns: DataTableColumns<ModelDisplayType> = [
     width: 100,
     align: 'center',
     render: (row) => {
-      const children: any[] = [
+      const children: VNodeChild[] = [
         renderActionIcon({
           tooltip: '测试当前配置',
           ariaLabel: `测试模型 ${row.channel_model} 的当前配置`,
           icon: PlayOutline,
-          type: 'info',
           loading: isRowTesting(row.key),
           onClick: () => handleTest(row),
         }),
@@ -765,8 +814,8 @@ const columns: DataTableColumns<ModelDisplayType> = [
 function renderActionIcon(options: {
   tooltip: string
   ariaLabel: string
-  icon: any
-  type?: 'default' | 'primary' | 'info' | 'warning' | 'error' | 'success'
+  icon: Component
+  type?: 'default' | 'primary' | 'error' | 'success'
   loading?: boolean
   onClick: () => void
 }) {
@@ -822,6 +871,8 @@ function setImageTestOptions(key: string, size?: string, quality?: string) {
 function initEditState() {
   modelEditMap.value = {}
   weightEditMap.value = {}
+  priorityEditMap.value = {}
+  protocolMapEditMap.value = {}
   endpointTypesEditMap.value = {}
   keyGroupsEditMap.value = {}
   testPromptEditMap.value = {}
@@ -1060,11 +1111,34 @@ async function handleAddModel() {
   }
 }
 
+const endpointStore = useEndpointStore()
+
+const convertibleEndpointTypes = computed(() =>
+  configEditor.endpoint_types.filter((type) => (endpointStore.conversions[type] || []).length > 0),
+)
+
+function endpointName(type: string) {
+  return endpoints.value.find((item) => item.type === type)?.name || type
+}
+
+function conversionOptions(clientType: string) {
+  return (endpointStore.conversions[clientType] || []).map((type) => ({ label: `转换为 ${endpointName(type)}`, value: type }))
+}
+
+function setProtocolMap(clientType: string, value: string | null) {
+  const next = { ...configEditor.protocol_map }
+  if (value) next[clientType] = value
+  else delete next[clientType]
+  configEditor.protocol_map = next
+}
+
 function openConfigDialog(row: ModelDisplayType) {
   activeConfigKey.value = row.key
   configEditor.endpoint_types = [...(endpointTypesEditMap.value[row.key] || row.endpoint_types)]
   configEditor.key_groups = [...(keyGroupsEditMap.value[row.key] || row.key_groups)]
   configEditor.test_prompt = testPromptEditMap.value[row.key] ?? row.test_prompt ?? ''
+  configEditor.protocol_map = { ...(protocolMapEditMap.value[row.key] || row.protocol_map || {}) }
+  endpointStore.fetchConversions().catch(() => undefined)
   showConfigDialog.value = true
 }
 
@@ -1084,6 +1158,7 @@ function applyConfigEditor() {
   endpointTypesEditMap.value[activeConfigKey.value] = endpointTypes
   keyGroupsEditMap.value[activeConfigKey.value] = [...configEditor.key_groups]
   testPromptEditMap.value[activeConfigKey.value] = configEditor.test_prompt?.trim() || ''
+  protocolMapEditMap.value[activeConfigKey.value] = cleanProtocolMap(configEditor.protocol_map, endpointTypes)
   showConfigDialog.value = false
 }
 
@@ -1103,6 +1178,7 @@ async function handleTestActiveConfig() {
   endpointTypesEditMap.value[row.key] = [...configEditor.endpoint_types]
   keyGroupsEditMap.value[row.key] = [...configEditor.key_groups]
   testPromptEditMap.value[row.key] = configEditor.test_prompt?.trim() || ''
+  protocolMapEditMap.value[row.key] = cleanProtocolMap(configEditor.protocol_map, configEditor.endpoint_types)
 
   await handleTest(row)
 }
@@ -1310,6 +1386,8 @@ async function handleSave() {
         const endpointTypes = endpointTypesEditMap.value[key] || config.endpoint_types || ['OpenAIChatCompletions']
         const keyGroups = keyGroupsEditMap.value[key] || config.key_groups || ['Default']
         const testPrompt = (testPromptEditMap.value[key] ?? config.test_prompt ?? '').trim()
+        const priority = priorityEditMap.value[key] ?? config.priority ?? 0
+        const protocolMap = cleanProtocolMap(protocolMapEditMap.value[key] || config.protocol_map || {}, endpointTypes)
 
         if (!checked) {
           deletePromises.push(channelApi.deleteModelConfig(config.id))
@@ -1334,6 +1412,8 @@ async function handleSave() {
         if (testPrompt !== (config.test_prompt || '')) {
           updatePayload.test_prompt = testPrompt
         }
+        if (priority !== (config.priority ?? 0)) updatePayload.priority = priority
+        if (!sameProtocolMap(protocolMap, config.protocol_map)) updatePayload.protocol_map = protocolMap
 
         if (Object.keys(updatePayload).length > 0) {
           updatePromises.push(channelApi.updateModelConfig(config.id, updatePayload))
@@ -1355,6 +1435,8 @@ async function handleSave() {
         const endpointTypes = endpointTypesEditMap.value[key] || item.existing_config?.endpoint_types || ['OpenAIChatCompletions']
         const keyGroups = keyGroupsEditMap.value[key] || item.key_groups || item.existing_config?.key_groups || ['Default']
         const testPrompt = (testPromptEditMap.value[key] ?? item.existing_config?.test_prompt ?? '').trim()
+        const priority = priorityEditMap.value[key] ?? item.existing_config?.priority ?? 0
+        const protocolMap = cleanProtocolMap(protocolMapEditMap.value[key] || item.existing_config?.protocol_map || {}, endpointTypes)
 
         if (item.type === 'existing') {
           if (!item.existing_config) return
@@ -1369,7 +1451,9 @@ async function handleSave() {
             weight !== (item.existing_config.weight || channelWeight.value) ||
             JSON.stringify(endpointTypes) !== JSON.stringify(item.existing_config.endpoint_types || ['OpenAIChatCompletions']) ||
             JSON.stringify(keyGroups) !== JSON.stringify(item.existing_config.key_groups || ['Default']) ||
-            testPrompt !== (item.existing_config.test_prompt || '')
+            testPrompt !== (item.existing_config.test_prompt || '') ||
+            priority !== (item.existing_config.priority ?? 0) ||
+            !sameProtocolMap(protocolMap, item.existing_config.protocol_map)
 
           if (changed) {
             updateModels.push({
@@ -1380,6 +1464,8 @@ async function handleSave() {
               endpoint_types: endpointTypes,
               key_groups: keyGroups,
               test_prompt: testPrompt,
+              priority,
+              protocol_map: protocolMap,
             })
           }
           return
@@ -1395,6 +1481,8 @@ async function handleSave() {
             endpoint_types: endpointTypes,
             key_groups: keyGroups,
             test_prompt: testPrompt,
+            priority,
+            protocol_map: protocolMap,
           })
           return
         }
@@ -1447,6 +1535,22 @@ watch(
 </script>
 
 <style scoped>
+.protocol-map-editor {
+  width: 100%;
+  gap: 8px;
+}
+
+.protocol-map-row {
+  display: grid;
+  grid-template-columns: 150px 1fr;
+  gap: 8px;
+  align-items: center;
+}
+
+.protocol-map-row__label {
+  font-size: 13px;
+}
+
 :deep(.n-data-table td) {
   vertical-align: middle;
 }

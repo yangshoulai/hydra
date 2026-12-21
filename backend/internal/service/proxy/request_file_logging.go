@@ -168,6 +168,11 @@ func (ps *ProxyService) writeRequestFiles(c *gin.Context, proxyCtx *ProxyContext
 	if ps.attemptLogStore.Dir == "" {
 		return
 	}
+	if len(proxyCtx.RequestBody) > 0 {
+		if err := ps.attemptLogStore.SaveRequestBody(log.TraceID, proxyCtx.RequestBody); err != nil {
+			ps.logger.Warn("保存原始请求体失败", slog.String("trace_id", log.TraceID), slog.String("error", err.Error()))
+		}
+	}
 	attempts := proxyCtx.Attempts
 	if len(attempts) == 0 {
 		attempts = []*AttemptRecord{{AttemptNum: 0}}

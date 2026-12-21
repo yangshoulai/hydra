@@ -276,6 +276,7 @@ func (s *DashboardService) ClearCircuit(ctx context.Context, kind string, id uin
 		}
 
 		s.circuitManager.RemoveKeyBreaker(id)
+		s.circuitManager.RecordManualClear("key", id, channelKey.ChannelID)
 		s.logger.Info("手动清除密钥熔断状态",
 			slog.Uint64("key_id", uint64(id)),
 			slog.Bool("restored_status", restoredStatus),
@@ -305,6 +306,7 @@ func (s *DashboardService) ClearCircuit(ctx context.Context, kind string, id uin
 		}
 
 		s.circuitManager.RemoveModelConfigBreaker(id)
+		s.circuitManager.RecordManualClear("model", id, modelConfig.ChannelID)
 		s.logger.Info("手动清除模型配置熔断状态",
 			slog.Uint64("model_config_id", uint64(id)),
 			slog.Bool("restored_status", restoredStatus),

@@ -70,6 +70,11 @@
           <h1 class="app-header__title">{{ currentRouteMeta.title }}</h1>
         </div>
         <div class="app-header__right">
+          <button type="button" class="search-trigger" aria-label="全局搜索" @click="showPalette = true">
+            <n-icon><SearchOutline /></n-icon>
+            <span class="search-trigger__text">搜索</span>
+            <kbd class="search-trigger__kbd">{{ shortcutLabel }}</kbd>
+          </button>
           <n-dropdown :options="userMenuOptions" @select="handleUserMenuSelect">
             <div class="user-trigger" role="button" tabindex="0" @keydown.enter.prevent="handleUserTriggerKeydown">
               <div class="user-trigger__avatar">
@@ -90,6 +95,7 @@
   </n-layout>
 
   <ChangePasswordDialog v-model:show="showChangePasswordDialog" />
+  <CommandPalette v-model:show="showPalette" />
 </template>
 
 <script setup lang="ts">
@@ -116,8 +122,10 @@ import {
   LogOutOutline,
   MenuOutline,
   PersonOutline,
+  SearchOutline,
   SettingsOutline,
 } from '@vicons/ionicons5'
+import CommandPalette from '@/components/CommandPalette.vue'
 import ChangePasswordDialog from '@/components/ChangePasswordDialog.vue'
 import { clearAuthTokens } from '@/services/authSession'
 
@@ -127,6 +135,15 @@ const route = useRoute()
 const collapsed = ref(false)
 const isMobile = ref(false)
 const showChangePasswordDialog = ref(false)
+const showPalette = ref(false)
+const shortcutLabel = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘K' : 'Ctrl K'
+
+function handleGlobalShortcut(event: KeyboardEvent) {
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+    event.preventDefault()
+    showPalette.value = !showPalette.value
+  }
+}
 
 const appVersion = __APP_VERSION__
 const buildDate = __BUILD_DATE__
@@ -220,14 +237,61 @@ const handleUserTriggerKeydown = (event: KeyboardEvent) => {
 onMounted(() => {
   updateViewport()
   window.addEventListener('resize', updateViewport)
+  window.addEventListener('keydown', handleGlobalShortcut)
 })
 
 onUnmounted(() => {
   window.removeEventListener('resize', updateViewport)
+  window.removeEventListener('keydown', handleGlobalShortcut)
 })
 </script>
 
 <style scoped>
+.app-header__right {
+  display: flex;
+  align-items: center;
+}
+
+.search-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  padding: 0 8px 0 10px;
+  margin-right: 12px;
+  border: 1px solid var(--hydra-border);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--hydra-text-tertiary);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.search-trigger:hover {
+  border-color: var(--hydra-text-tertiary);
+  color: var(--hydra-text);
+}
+
+.search-trigger__text {
+  min-width: 72px;
+  text-align: left;
+}
+
+.search-trigger__kbd {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #f2f2f2;
+  font-family: inherit;
+  font-size: 11px;
+}
+
+@media (max-width: 720px) {
+  .search-trigger__text,
+  .search-trigger__kbd {
+    display: none;
+  }
+}
+
 .app-shell {
   height: 100vh;
   width: 100vw;

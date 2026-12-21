@@ -143,3 +143,46 @@ func (s Store) RemoveOlderThanKeeping(before time.Time, protected map[string]boo
 	}
 	return removed, nil
 }
+
+// requestBodyPath 原始客户端请求体（调试模式保存，用于重放）；文件名以 trace_ 开头以便随 trace 一起清理。
+func (s Store) requestBodyPath(traceID string) (string, error) {
+	if !safeTraceID.MatchString(traceID) {
+		return "", fmt.Errorf("无效的请求日志标识")
+	}
+	return filepath.Join(s.Dir, traceID+"_request.body.log"), nil
+}
+
+// SaveRequestBody 保存原始客户端请求体
+func (s Store) SaveRequestBody(traceID string, body []byte) error {
+	path, err := s.requestBodyPath(traceID)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(s.Dir, 0700); err != nil {
+		return err
+	}
+	return os.WriteFile(path, body, 0600)
+}
+
+// HasRequestBody 是否保存了原始客户端请求体（可重放）
+func (s Store) HasRequestBody(traceID string) bool {
+	path, err := s.requestBodyPath(traceID)
+	if err != nil {
+		return false
+	}
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular() && info.Size() > 0
+}
+
+// ReadRequestBody 读取原始客户端请求体；不存在时返回 (nil, nil)
+func (s Store) ReadRequestBody(traceID string) ([]byte, error) {
+	path, err := s.requestBodyPath(traceID)
+	if err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	return data, err
+}

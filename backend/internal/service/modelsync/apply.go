@@ -9,6 +9,7 @@ import (
 
 	"github.com/yangshoulai/hydra/internal/endpoint"
 	"github.com/yangshoulai/hydra/internal/models"
+	"github.com/yangshoulai/hydra/internal/service/convert"
 )
 
 const maxConfigWeight = 1000
@@ -47,25 +48,29 @@ type ApplyRequest struct {
 
 // AddItem 新增的模型配置
 type AddItem struct {
-	Model         string   `json:"model"`
-	ChannelModel  string   `json:"channel_model" binding:"required"`
-	Weight        int      `json:"weight"`
-	EndpointTypes []string `json:"endpoint_types"`
-	KeyGroups     []string `json:"key_groups"`
-	TestPrompt    string   `json:"test_prompt"`
-	Remark        string   `json:"remark"`
+	Model         string            `json:"model"`
+	ChannelModel  string            `json:"channel_model" binding:"required"`
+	Weight        int               `json:"weight"`
+	Priority      int               `json:"priority"`
+	ProtocolMap   map[string]string `json:"protocol_map"`
+	EndpointTypes []string          `json:"endpoint_types"`
+	KeyGroups     []string          `json:"key_groups"`
+	TestPrompt    string            `json:"test_prompt"`
+	Remark        string            `json:"remark"`
 }
 
 // UpdateItem 更新的模型配置；端点类型、密钥分组为空时保持原值
 type UpdateItem struct {
-	ID            uint     `json:"id" binding:"required"`
-	Model         string   `json:"model"`
-	ChannelModel  string   `json:"channel_model" binding:"required"`
-	Weight        int      `json:"weight"`
-	EndpointTypes []string `json:"endpoint_types"`
-	KeyGroups     []string `json:"key_groups"`
-	TestPrompt    *string  `json:"test_prompt"`
-	Remark        string   `json:"remark"`
+	ID            uint               `json:"id" binding:"required"`
+	Model         string             `json:"model"`
+	ChannelModel  string             `json:"channel_model" binding:"required"`
+	Weight        int                `json:"weight"`
+	Priority      *int               `json:"priority"`
+	ProtocolMap   *map[string]string `json:"protocol_map"`
+	EndpointTypes []string           `json:"endpoint_types"`
+	KeyGroups     []string           `json:"key_groups"`
+	TestPrompt    *string            `json:"test_prompt"`
+	Remark        string             `json:"remark"`
 }
 
 // ApplyResult 应用同步结果
@@ -139,6 +144,12 @@ func (s *SyncService) ApplyChanges(ctx context.Context, channelID uint, req Appl
 		if item.Weight > 0 {
 			config.Weight = item.Weight
 		}
+		if item.Priority != nil {
+			if *item.Priority < -100 || *item.Priority > 100 {
+				return nil, applyError("优先级必须在 -100 到 100 之间")
+			}
+			config.Priority = *item.Priority
+		}
 		config.Remark = item.Remark
 		if len(item.EndpointTypes) > 0 {
 			config.EndpointTypes = models.EndpointTypes(item.EndpointTypes)
@@ -149,6 +160,14 @@ func (s *SyncService) ApplyChanges(ctx context.Context, channelID uint, req Appl
 		if item.TestPrompt != nil {
 			config.TestPrompt = *item.TestPrompt
 		}
+		if item.ProtocolMap != nil {
+			config.ProtocolMap = *item.ProtocolMap
+		}
+		protocolMap, err := convert.SanitizeProtocolMap(config.ProtocolMap, config.EndpointTypes)
+		if err != nil {
+			return nil, applyError("%s", err.Error())
+		}
+		config.ProtocolMap = protocolMap
 		updates = append(updates, &config)
 	}
 
@@ -171,11 +190,20 @@ func (s *SyncService) ApplyChanges(ctx context.Context, channelID uint, req Appl
 		if weight <= 0 {
 			weight = channel.Weight
 		}
+		if item.Priority < -100 || item.Priority > 100 {
+			return nil, applyError("优先级必须在 -100 到 100 之间")
+		}
+		protocolMap, err := convert.SanitizeProtocolMap(item.ProtocolMap, endpointTypes)
+		if err != nil {
+			return nil, applyError("%s", err.Error())
+		}
 		adds = append(adds, &models.ChannelModelConfig{
 			ChannelID:     channelID,
 			Model:         firstNonEmpty(item.Model, channelModel),
 			ChannelModel:  channelModel,
 			Weight:        weight,
+			Priority:      item.Priority,
+			ProtocolMap:   protocolMap,
 			EndpointTypes: models.EndpointTypes(endpointTypes),
 			KeyGroups:     models.KeyGroups(keyGroups),
 			TestPrompt:    item.TestPrompt,

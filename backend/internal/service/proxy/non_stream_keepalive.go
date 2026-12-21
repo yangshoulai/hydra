@@ -298,7 +298,7 @@ func (ps *ProxyService) finishNonStreamKeepaliveBody(
 	committed bool,
 ) error {
 	attempt := proxyCtx.CurrentAttempt()
-	ps.captureAttemptUsage(proxyCtx, attempt, body)
+	ps.captureAttemptUsage(proxyCtx, attempt, routeResult, body)
 
 	if readErr != nil {
 		if ps.isTotalBudgetExceeded(c, proxyCtx, readErr) {
@@ -328,6 +328,18 @@ func (ps *ProxyService) finishNonStreamKeepaliveBody(
 	}
 	if attempt != nil && proxyCtx.DebugMode {
 		attempt.UpstreamResponseBody = append([]byte(nil), body...)
+	}
+
+	body, convertErr := ps.convertNonStreamBody(proxyCtx, routeResult, upstreamResp, body)
+	if convertErr != nil {
+		if committed {
+			return ps.finishNonStreamCommittedFailure(
+				c, proxyCtx, routeResult, attempt, upstreamResp,
+				convertErr, FailureTypeSoft, FailureScopeModelConfig, stageNonStreamForward, convertErr.Error(),
+			)
+		}
+		ps.markAttemptRetry(attempt, upstreamResp, FailureTypeSoft, FailureScopeModelConfig, stageNonStreamForward, convertErr.Error())
+		return NewRetryableProxyError(convertErr, FailureTypeSoft, FailureScopeModelConfig, "协议转换失败")
 	}
 
 	responseReadyAt := time.Now()

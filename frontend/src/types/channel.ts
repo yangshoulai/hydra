@@ -19,6 +19,29 @@ export interface Channel {
   updated_at: string
   channel_keys?: ChannelKey[]
   model_configs?: ChannelModelConfig[]
+  body_rules?: BodyRule[]
+  balance_provider?: BalanceProvider | ''
+  balance_threshold?: number | null
+  balance_auto_disable?: boolean
+}
+
+/** 渠道级请求体改写规则，作用于发往上游的 JSON 请求体 */
+export type BodyRuleOp = 'set' | 'default' | 'delete' | 'max' | 'min'
+
+export interface BodyRule {
+  op: BodyRuleOp
+  path: string
+  value?: unknown
+  endpoints?: string[]
+}
+
+export type BalanceProvider = 'openai_compatible' | 'openrouter' | 'deepseek' | 'siliconflow' | 'moonshot'
+
+export interface BalanceResult {
+  key_id: number
+  balance: number | null
+  currency: string
+  error?: string
 }
 
 export interface ChannelKeyStats {
@@ -39,6 +62,10 @@ export interface ChannelKey {
   status: 'active' | 'inactive'
   channel_key_group: string
   remark: string
+  balance?: number | null
+  balance_currency?: string
+  balance_checked_at?: string | null
+  balance_error?: string
   created_at: string
   updated_at: string
 }
@@ -49,9 +76,13 @@ export interface ChannelModelConfig {
   model: string
   channel_model: string
   weight: number
+  /** 路由优先级，越大越优先；同一模型仅在可用的最高优先级层内按权重分配 */
+  priority?: number
   status: 'active' | 'inactive'
   endpoint_types?: string[]
   key_groups?: string[]
+  /** 协议转换：客户端端点类型 → 上游实际协议 */
+  protocol_map?: Record<string, string>
   test_prompt?: string
   remark: string
   created_at: string
@@ -62,6 +93,7 @@ export interface ModelRelatedChannelInfo {
   config_id: number
   config_status: 'active' | 'inactive'
   weight: number
+  priority?: number
   channel_id: number
   channel_name: string
   channel_status: 'active' | 'inactive'
@@ -77,6 +109,10 @@ export interface CreateChannelRequest {
   weight?: number
   status?: 'active' | 'inactive'
   description?: string
+  body_rules?: BodyRule[]
+  balance_provider?: BalanceProvider | ''
+  balance_threshold?: number | null
+  balance_auto_disable?: boolean
 }
 
 export interface UpdateChannelRequest {
@@ -87,6 +123,11 @@ export interface UpdateChannelRequest {
   weight?: number
   status?: 'active' | 'inactive'
   description?: string
+  body_rules?: BodyRule[]
+  balance_provider?: BalanceProvider | ''
+  balance_threshold?: number | null
+  balance_auto_disable?: boolean
+  clear_balance_threshold?: boolean
 }
 
 export interface ChannelListResponse {
@@ -178,6 +219,8 @@ export interface ModelConfigItem {
   key_groups?: string[]
   test_prompt?: string
   remark?: string
+  priority?: number
+  protocol_map?: Record<string, string>
 }
 
 export interface ModelConfigUpdateItem {
@@ -189,6 +232,8 @@ export interface ModelConfigUpdateItem {
   key_groups?: string[]
   test_prompt?: string
   remark?: string
+  priority?: number
+  protocol_map?: Record<string, string>
 }
 
 export interface ApplySyncRequest {

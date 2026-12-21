@@ -113,6 +113,7 @@ func Auth(tokenRepo *repository.AccessTokenRepository, logger *slog.Logger) gin.
 		c.Set("access_token_id", token.ID)
 		c.Set("access_token_name", token.Name)
 		c.Set("access_token_allowed_models", []string(token.AllowedModels))
+		c.Set(AccessTokenContextKey, token)
 
 		c.Next()
 	}

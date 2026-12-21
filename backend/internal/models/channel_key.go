@@ -19,6 +19,12 @@ type ChannelKey struct {
 	PromptTokens     int64 `gorm:"not null;default:0" json:"prompt_tokens"`
 	CompletionTokens int64 `gorm:"not null;default:0" json:"completion_tokens"`
 
+	// 余额（由渠道余额查询写入）
+	Balance          *float64   `json:"balance"`
+	BalanceCurrency  string     `gorm:"type:varchar(10)" json:"balance_currency"`
+	BalanceCheckedAt *time.Time `json:"balance_checked_at"`
+	BalanceError     string     `gorm:"type:varchar(300)" json:"balance_error"`
+
 	// 关联
 	Channel *Channel `gorm:"foreignKey:ChannelID" json:"channel,omitempty"`
 }

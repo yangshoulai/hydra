@@ -66,69 +66,11 @@ func (e *ImagesEditEndpoint) ParseTokenUsage(_ []byte, _ string, _ bool) (int64,
 }
 
 func (e *ImagesEditEndpoint) ConfigureRequest(req *http.Request, apiKey string, modelName string, requestBody []byte) ([]byte, error) {
-	req.Header.Set("Authorization", "Bearer "+apiKey)
-	contentType := req.Header.Get("Content-Type")
-	mediaType, _, err := mime.ParseMediaType(contentType)
-	if err != nil {
-		return nil, fmt.Errorf("parse images edit content type: %w", err)
-	}
-
-	switch mediaType {
-	case "application/json":
-		return replaceRequestModel(requestBody, contentType, modelName)
-	case "multipart/form-data":
-		updatedBody, newContentType, err := replaceModelInMultipart(requestBody, contentType, modelName)
-		if err != nil {
-			return nil, fmt.Errorf("rewrite images edit model: %w", err)
-		}
-		req.Header.Set("Content-Type", newContentType)
-		return updatedBody, nil
-	default:
-		return nil, fmt.Errorf("unsupported content type for images/edits endpoint: %s", mediaType)
-	}
+	return configureJSONOrMultipartRequest(req, apiKey, modelName, requestBody)
 }
 
 func (e *ImagesEditEndpoint) GetModelFromRequest(req *http.Request, body []byte) (string, error) {
-	contentType := req.Header.Get("Content-Type")
-	mediaType, params, err := mime.ParseMediaType(contentType)
-	if err != nil {
-		return "", fmt.Errorf("parse images edit content type: %w", err)
-	}
-
-	if mediaType == "application/json" {
-		return GetModelFromJSONBody(body)
-	}
-	if mediaType != "multipart/form-data" {
-		return "", fmt.Errorf("unsupported content type for images/edits endpoint: %s", mediaType)
-	}
-	boundary := params["boundary"]
-	if boundary == "" {
-		return "", errors.New("missing boundary in content type")
-	}
-	reader := multipart.NewReader(bytes.NewReader(body), boundary)
-	for {
-		part, err := reader.NextPart()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return "", fmt.Errorf("read images edit multipart: %w", err)
-		}
-		if part.FormName() == "model" {
-			val, err := io.ReadAll(part)
-			_ = part.Close()
-			if err != nil {
-				return "", err
-			}
-			model := string(val)
-			if model == "" {
-				return "", errors.New("model field is empty")
-			}
-			return model, nil
-		}
-		_ = part.Close()
-	}
-	return "", errors.New("model field is missing")
+	return getModelFromJSONOrMultipart(req, body)
 }
 
 // replaceModelInMultipart 解析 multipart body，替换 model 字段，重建 body

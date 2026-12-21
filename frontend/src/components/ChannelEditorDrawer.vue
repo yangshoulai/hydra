@@ -80,6 +80,24 @@
               <n-button v-if="isEdit" size="small" secondary :loading="testing" @click="handleBatchTestKeys">
                 批量测试
               </n-button>
+              <n-button
+                v-if="isEdit && props.channel?.balance_provider"
+                size="small"
+                secondary
+                :loading="refreshingBalance"
+                @click="handleRefreshBalance"
+              >
+                刷新余额
+              </n-button>
+              <n-button
+                v-if="isEdit && inactiveKeyIds.length > 0"
+                size="small"
+                type="error"
+                quaternary
+                @click="handleDeleteInactiveKeys"
+              >
+                清理停用密钥（{{ inactiveKeyIds.length }}）
+              </n-button>
               <n-tooltip>
                 <template #trigger>
                   <n-button quaternary circle size="small" aria-label="新增分组" @click="openAddGroupDialog">
@@ -149,6 +167,9 @@
                       <div class="key-list-item__left">
                         <n-text code class="inline-code">{{ item.preview }}</n-text>
                         <n-text v-if="item.remark" depth="3" style="font-size: 11px">{{ item.remark }}</n-text>
+                        <n-text v-if="item.kind === 'existing' && item.balanceText" depth="3" style="font-size: 11px">
+                          {{ item.balanceText }}
+                        </n-text>
                       </div>
                       <div class="key-list-item__right">
                         <n-tag
@@ -194,7 +215,6 @@
                                 quaternary
                                 circle
                                 size="tiny"
-                                type="warning"
                                 :aria-label="item.status === 'active' ? `停用密钥 ${item.id}` : `启用密钥 ${item.id}`"
                                 @click="handleToggleChannelKeyStatus(item.id!, item.status === 'active' ? 'inactive' : 'active')"
                               >
@@ -251,6 +271,8 @@
             </n-space>
           </div>
         </section>
+
+        <ChannelAdvancedSection ref="advancedRef" :channel="props.channel" :visible="visible" />
       </n-space>
 
       <template #footer>
@@ -345,6 +367,7 @@ import { settingsService } from '@/services/settingsService'
 import { buildModelTestClientHeaderProfileOptions, parseModelTestClientHeaderProfiles, type ModelTestClientHeaderProfile } from '@/utils/modelTestClientHeaders'
 import { toastApiError } from '@/utils/error'
 import { feedback } from '@/services/feedback'
+import ChannelAdvancedSection from '@/components/ChannelAdvancedSection.vue'
 
 interface Props {
   modelValue: boolean
@@ -363,6 +386,8 @@ const visible = computed({
 })
 
 const formRef = ref<FormInst | null>(null)
+const advancedRef = ref<InstanceType<typeof ChannelAdvancedSection> | null>(null)
+const refreshingBalance = ref(false)
 
 const saving = ref(false)
 const testing = ref(false)
@@ -441,6 +466,7 @@ type GroupedKeyItem =
       preview: string
       remark: string
       status: 'active' | 'inactive'
+      balanceText: string
     }
   | {
       uid: string
@@ -551,6 +577,7 @@ const keyGroups = computed<KeyGroupPanel[]>(() => {
       preview: item.channel_key_preview || maskKey(item.channel_key_value),
       remark: item.remark || '',
       status: item.status,
+      balanceText: formatBalance(item),
     })
   })
 
@@ -586,6 +613,14 @@ const keyGroups = computed<KeyGroupPanel[]>(() => {
   })
   return groups
 })
+
+const inactiveKeyIds = computed(() => channelKeys.value.filter(item => item.status === 'inactive').map(item => item.id))
+
+function formatBalance(key: ChannelKey): string {
+  if (key.balance_error) return `余额查询失败：${key.balance_error}`
+  if (key.balance === undefined || key.balance === null) return ''
+  return `余额 ${key.balance.toFixed(2)} ${key.balance_currency || ''}`.trim()
+}
 
 function normalizeGroupName(name: string): string {
   const trimmed = name.trim()
@@ -820,8 +855,15 @@ async function handleSubmit() {
     return
   }
 
+  const advanced = advancedRef.value?.collect()
+  if (advanced?.error) {
+    feedback.message?.error(advanced.error)
+    return
+  }
+
   const choice = formData.headerProfile
-  const payload: CreateChannelRequest = {
+  const payload: CreateChannelRequest & { clear_balance_threshold?: boolean } = {
+    ...(advanced?.value || {}),
     name: formData.name,
     base_url: formData.base_url,
     use_proxy: formData.use_proxy,
@@ -838,6 +880,10 @@ async function handleSubmit() {
   try {
     let channelId = currentChannelId.value
     if (isEdit.value && channelId > 0) {
+      if (advanced?.value && advanced.value.balance_threshold === null) {
+        payload.clear_balance_threshold = true
+        delete payload.balance_threshold
+      }
       await channelApi.update(channelId, payload)
       savedHeaderProfile.value = choice
     } else {
@@ -886,6 +932,46 @@ async function handleBatchTestKeys() {
   } finally {
     testing.value = false
   }
+}
+
+async function handleRefreshBalance() {
+  if (!currentChannelId.value) return
+  refreshingBalance.value = true
+  try {
+    const results = await channelApi.refreshBalance(currentChannelId.value)
+    const failed = results.filter(item => item.error).length
+    if (failed > 0) {
+      feedback.message?.warning(`已刷新 ${results.length} 个密钥，其中 ${failed} 个查询失败`)
+    } else {
+      feedback.message?.success(`已刷新 ${results.length} 个密钥的余额`)
+    }
+    await refreshChannelKeys()
+  } catch (err) {
+    toastApiError(err, '刷新余额失败')
+  } finally {
+    refreshingBalance.value = false
+  }
+}
+
+function handleDeleteInactiveKeys() {
+  const ids = inactiveKeyIds.value
+  if (!ids.length) return
+  feedback.dialog?.warning({
+    title: '清理停用密钥',
+    content: `确定删除该渠道下全部 ${ids.length} 个停用密钥吗？此操作不可恢复。`,
+    positiveText: '删除',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      try {
+        await channelApi.batchDeleteKeys(ids)
+        feedback.message?.success(`已删除 ${ids.length} 个停用密钥`)
+        await refreshChannelKeys()
+        emit('saved')
+      } catch (err) {
+        toastApiError(err, '清理停用密钥失败')
+      }
+    },
+  })
 }
 
 async function handleCopyKey(keyValue: string) {

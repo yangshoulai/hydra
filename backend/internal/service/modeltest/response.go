@@ -18,10 +18,13 @@ const (
 )
 
 func buildResponseContent(endpointType string, stream bool, body []byte) *ResponseContent {
-	raw := truncatePreviewText(strings.TrimSpace(string(body)), maxModelTestPreviewRawRunes)
 	if len(body) == 0 {
 		return nil
 	}
+	if endpointType == endpoint.TypeOpenAIAudioSpeech && !strings.HasPrefix(strings.TrimSpace(string(body[:min(len(body), 16)])), "{") {
+		return &ResponseContent{Type: "text", Text: fmt.Sprintf("已收到音频数据 %d 字节", len(body))}
+	}
+	raw := truncatePreviewText(strings.TrimSpace(string(body)), maxModelTestPreviewRawRunes)
 
 	if stream {
 		if text := extractStreamResponseText(endpointType, body); text != "" {

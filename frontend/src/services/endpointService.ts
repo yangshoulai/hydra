@@ -12,5 +12,13 @@ export const endpointApi = {
   async list(): Promise<EndpointInfo[]> {
     const response = await apiClient.get<EndpointInfo[]>('/admin/api/endpoints')
     return response.data
+  },
+
+  /**
+   * 获取支持的协议转换组合（客户端协议 → 上游协议列表）
+   */
+  async conversions(): Promise<Record<string, string[]>> {
+    const response = await apiClient.get<Record<string, string[]>>('/admin/api/endpoints/conversions')
+    return response.data
   }
 }

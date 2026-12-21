@@ -217,11 +217,16 @@ func (ph *ProbeHandler) buildProtocolProbeRequest(ctx context.Context, channelKe
 
 func orderedProbeEndpointTypes(endpointTypes []string) []string {
 	priority := map[string]int{
-		endpoint.TypeOpenAIChatCompletions:   0,
-		endpoint.TypeOpenAIResponses:         1,
-		endpoint.TypeAnthropicMessages:       2,
-		endpoint.TypeOpenAIImagesGenerations: 4,
-		endpoint.TypeOpenAIImagesEdits:       5,
+		endpoint.TypeOpenAIChatCompletions:     0,
+		endpoint.TypeOpenAIResponses:           1,
+		endpoint.TypeAnthropicMessages:         2,
+		endpoint.TypeOpenAIImagesGenerations:   4,
+		endpoint.TypeOpenAIImagesEdits:         5,
+		endpoint.TypeOpenAIEmbeddings:          6,
+		endpoint.TypeRerank:                    7,
+		endpoint.TypeOpenAIAudioSpeech:         8,
+		endpoint.TypeOpenAIAudioTranscriptions: 9,
+		endpoint.TypeOpenAIAudioTranslations:   10,
 	}
 	ordered := append([]string(nil), endpointTypes...)
 	for i := 0; i < len(ordered); i++ {

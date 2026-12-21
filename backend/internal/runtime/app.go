@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -23,6 +24,7 @@ import (
 	"github.com/yangshoulai/hydra/internal/repository"
 	adminService "github.com/yangshoulai/hydra/internal/service/admin"
 	availabilityService "github.com/yangshoulai/hydra/internal/service/availability"
+	balanceService "github.com/yangshoulai/hydra/internal/service/balance"
 	"github.com/yangshoulai/hydra/internal/service/circuit"
 	configService "github.com/yangshoulai/hydra/internal/service/config"
 	loggerService "github.com/yangshoulai/hydra/internal/service/logger"
@@ -33,6 +35,7 @@ import (
 	notificationService "github.com/yangshoulai/hydra/internal/service/notification"
 	pricingService "github.com/yangshoulai/hydra/internal/service/pricing"
 	proxyService "github.com/yangshoulai/hydra/internal/service/proxy"
+	quotaService "github.com/yangshoulai/hydra/internal/service/quota"
 	"github.com/yangshoulai/hydra/internal/service/requestlogfile"
 	schedulerService "github.com/yangshoulai/hydra/internal/service/scheduler"
 	"gorm.io/driver/sqlite"
@@ -77,7 +80,26 @@ type App struct {
 	startErr  error
 	startOnce sync.Once
 	stopOnce  sync.Once
+
+	lifecycle *lifecycleState
 }
+
+// lifecycleState 记录在途请求数与排空状态，供 /ready 与优雅关闭使用。
+type lifecycleState struct {
+	draining atomic.Bool
+	inflight atomic.Int64
+}
+
+func (l *lifecycleState) middleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		l.inflight.Add(1)
+		defer l.inflight.Add(-1)
+		c.Next()
+	}
+}
+
+// InFlight 返回当前在途 HTTP 请求数
+func (a *App) InFlight() int64 { return a.lifecycle.inflight.Load() }
 
 // NewApp 创建应用实例（不会阻塞启动监听）
 func NewApp(id int64, dataDir string, bootstrapLogger *slog.Logger, restartListener configService.ConfigListener) (*App, error) {
@@ -100,15 +122,17 @@ func NewApp(id int64, dataDir string, bootstrapLogger *slog.Logger, restartListe
 	}
 
 	repos := &app.Repositories{
-		AdminUserRepo:     repository.NewAdminUserRepository(db),
-		AccessTokenRepo:   repository.NewAccessTokenRepository(db),
-		ChannelRepo:       repository.NewChannelRepository(db),
-		ChannelKeyRepo:    repository.NewChannelKeyRepository(db),
-		ModelConfigRepo:   repository.NewChannelModelConfigRepository(db),
-		SystemSettingRepo: repository.NewSystemSettingRepository(db),
-		ModelRepo:         repository.NewModelRepository(db),
-		ModelCatalogRepo:  repository.NewModelCatalogRepository(db),
-		RequestLogRepo:    repository.NewRequestLogRepository(db),
+		AdminUserRepo:      repository.NewAdminUserRepository(db),
+		AccessTokenRepo:    repository.NewAccessTokenRepository(db),
+		ChannelRepo:        repository.NewChannelRepository(db),
+		ChannelKeyRepo:     repository.NewChannelKeyRepository(db),
+		ModelConfigRepo:    repository.NewChannelModelConfigRepository(db),
+		SystemSettingRepo:  repository.NewSystemSettingRepository(db),
+		ModelRepo:          repository.NewModelRepository(db),
+		ModelCatalogRepo:   repository.NewModelCatalogRepository(db),
+		RequestLogRepo:     repository.NewRequestLogRepository(db),
+		CircuitEventRepo:   repository.NewCircuitEventRepository(db),
+		ConfigTransferRepo: repository.NewConfigTransferRepository(db),
 	}
 
 	// 首次运行写入默认系统设置
@@ -149,6 +173,7 @@ func NewApp(id int64, dataDir string, bootstrapLogger *slog.Logger, restartListe
 		failureThreshold,
 		coolingDuration,
 	)
+	circuitManager.SetEventRepository(repos.CircuitEventRepo)
 
 	cronScheduler := schedulerService.NewCronScheduler(runtimeLogger)
 	if err := cronScheduler.AddJob("circuit-breaker-cleanup", schedulerService.EveryHour, func(ctx context.Context) error {
@@ -167,6 +192,9 @@ func NewApp(id int64, dataDir string, bootstrapLogger *slog.Logger, restartListe
 		deleted, err := repos.RequestLogRepo.DeleteOlderThan(ctx, before)
 		if err != nil {
 			return err
+		}
+		if _, err := repos.CircuitEventRepo.DeleteOlderThan(ctx, before); err != nil {
+			runtimeLogger.Warn("清理过期熔断事件失败", slog.String("error", err.Error()))
 		}
 		pending, err := repos.RequestLogRepo.PendingTraceIDs(ctx)
 		if err != nil {
@@ -223,10 +251,25 @@ func NewApp(id int64, dataDir string, bootstrapLogger *slog.Logger, restartListe
 		requestLogRecorder,
 	)
 	proxySvc.SetAttemptLogStore(attemptLogStore)
+	proxySvc.SetNotifier(notificationSvc)
+	prom := metricsService.NewPrometheus()
+	proxySvc.SetPrometheus(prom)
+	circuitManager.SetEventHook(func(event models.CircuitEvent) {
+		prom.Add("hydra_circuit_events_total", 1, event.Kind, event.Event)
+	})
+	quotaManager := quotaService.NewManager(repos.AccessTokenRepo, newBudgetAlert(notificationSvc))
+	proxySvc.SetQuotaManager(quotaManager)
+	registerNotificationJobs(cronScheduler, runtimeLogger, db, proxySvc, notificationSvc, repos.RequestLogRepo)
 	priceBook := pricingService.NewBook(repos.ModelRepo, runtimeLogger)
 	proxySvc.SetPriceBook(priceBook)
 	availabilitySvc := availabilityService.NewService(repos.ModelRepo, circuitManager)
 
+	balanceSvc := balanceService.NewService(runtimeLogger, repos.ChannelRepo, repos.ChannelKeyRepo, proxySvc.GetHTTPClient(), notificationSvc, circuitManager)
+	if err := cronScheduler.AddJob("channel-balance-refresh", "0 11,41 * * * *", func(ctx context.Context) error {
+		return balanceSvc.RefreshAll(ctx)
+	}); err != nil {
+		runtimeLogger.Warn("添加渠道余额查询任务失败", slog.String("error", err.Error()))
+	}
 	syncService := modelsyncService.NewSyncService(runtimeLogger, repos.ChannelRepo, repos.ModelConfigRepo, repos.ChannelKeyRepo, settingService, proxySvc.GetHTTPClient())
 	syncService.SetBreakerRemover(circuitManager)
 	jwtService, err := adminService.NewJWTService(settingService.GetJWTSecret(ctx))
@@ -257,7 +300,9 @@ func NewApp(id int64, dataDir string, bootstrapLogger *slog.Logger, restartListe
 	modelCatalogService.OnModelsChanged(priceBook.Invalidate)
 	// 每小时检查一次，开启自动同步且超过同步间隔时拉取模型库
 	if err := cronScheduler.AddJob("model-catalog-sync", "0 7 * * * *", func(context.Context) error {
-		return modelCatalogService.SyncIfDue(modelCatalogService.BackgroundContext())
+		err := modelCatalogService.SyncIfDue(modelCatalogService.BackgroundContext())
+		notifyCatalogSyncFailure(notificationSvc, err)
+		return err
 	}); err != nil {
 		runtimeLogger.Warn("添加模型库同步任务失败", slog.String("error", err.Error()))
 	}
@@ -283,6 +328,9 @@ func NewApp(id int64, dataDir string, bootstrapLogger *slog.Logger, restartListe
 			AvailabilityService: availabilitySvc,
 			PriceBook:           priceBook,
 			CircuitProbeHandler: probeHandler,
+			QuotaManager:        quotaManager,
+			BalanceService:      balanceSvc,
+			Prometheus:          prom,
 		},
 	}
 
@@ -291,7 +339,8 @@ func NewApp(id int64, dataDir string, bootstrapLogger *slog.Logger, restartListe
 		proxySvc,
 	})
 
-	router := setupRouter(runtimeLogger, components)
+	lifecycle := &lifecycleState{}
+	router := setupRouter(runtimeLogger, components, lifecycle)
 	port, readTimeout, writeTimeout, maxHeaderBytes := settingService.GetServerConfig(ctx)
 
 	srv := &http.Server{
@@ -309,6 +358,7 @@ func NewApp(id int64, dataDir string, bootstrapLogger *slog.Logger, restartListe
 		Logger:     runtimeLogger,
 		Components: components,
 		Server:     srv,
+		lifecycle:  lifecycle,
 	}, nil
 }
 
@@ -339,13 +389,17 @@ func (a *App) startWithListener(listener net.Listener) error {
 func (a *App) Stop(ctx context.Context) error {
 	var stopErr error
 	a.stopOnce.Do(func() {
-		a.Logger.Info("开始停止 App", slog.Int64("app_id", a.ID))
+		// 先标记排空：/ready 立即返回 503，让上游负载均衡停止派发新流量；
+		// Server.Shutdown 会停止接收新连接并等待在途请求（含流式响应）结束。
+		a.lifecycle.draining.Store(true)
+		a.Logger.Info("开始停止 App", slog.Int64("app_id", a.ID), slog.Int64("inflight", a.InFlight()))
 
 		a.Components.Services.CronScheduler.Stop()
 		a.Components.Services.ModelCatalogService.Close()
 
 		if err := a.Server.Shutdown(ctx); err != nil {
 			stopErr = err
+			a.Logger.Warn("优雅关闭超时，强制断开剩余连接", slog.Int64("inflight", a.InFlight()))
 			// Shutdown 超时不会主动断开仍在执行的流连接；在释放 DB/代理资源前强制收尾。
 			if closeErr := a.Server.Close(); closeErr != nil && !errors.Is(closeErr, http.ErrServerClosed) {
 				a.Logger.Warn("强制关闭 HTTP 服务失败", slog.String("error", closeErr.Error()))
@@ -378,14 +432,16 @@ func (a *App) syncModelCatalogOnStartup() {
 	}
 	if err := svc.SyncIfDue(ctx); err != nil && ctx.Err() == nil {
 		a.Logger.Warn("启动时同步模型库失败", slog.String("error", err.Error()))
+		notifyCatalogSyncFailure(a.Components.Services.NotificationService, err)
 	}
 }
 
-func setupRouter(logger *slog.Logger, components *app.Components) *gin.Engine {
+func setupRouter(logger *slog.Logger, components *app.Components, lifecycle *lifecycleState) *gin.Engine {
 	gin.SetMode(gin.ReleaseMode)
 
 	router := gin.New()
 	router.Use(gin.Recovery())
+	router.Use(lifecycle.middleware())
 	router.Use(middleware.CORS())
 
 	startedAt := time.Now()
@@ -396,12 +452,16 @@ func setupRouter(logger *slog.Logger, components *app.Components) *gin.Engine {
 		})
 	}
 	router.GET("/health", healthHandler)
+	router.GET("/metrics", metricsHandler(components, lifecycle, startedAt))
 	router.GET("/healthz", healthHandler)
 	router.GET("/ready", func(c *gin.Context) {
 		statusCode := http.StatusOK
 		dbStatus := "ok"
 		openBreakers := 0
-		if components == nil || components.DB == nil {
+		if lifecycle.draining.Load() {
+			statusCode = http.StatusServiceUnavailable
+			dbStatus = "draining"
+		} else if components == nil || components.DB == nil {
 			statusCode = http.StatusServiceUnavailable
 			dbStatus = "unavailable"
 		} else if sqlDB, err := components.DB.DB(); err != nil {
@@ -425,6 +485,8 @@ func setupRouter(logger *slog.Logger, components *app.Components) *gin.Engine {
 			"version":    buildInfo.Version,
 			"build_time": buildInfo.BuildTime,
 			"database":   dbStatus,
+			"draining":   lifecycle.draining.Load(),
+			"inflight":   lifecycle.inflight.Load(),
 			"circuit_breakers": gin.H{
 				"open_count": openBreakers,
 			},
@@ -486,7 +548,9 @@ func ensureDataDir(dataDir string) error {
 }
 
 func initSQLite(sqlitePath string) (*gorm.DB, error) {
-	dsn := sqlitePath + "?_busy_timeout=5000&_journal_mode=WAL&_foreign_keys=on"
+	// _txlock=immediate：事务开始即获取写锁。WAL 下 DEFERRED 事务“先读后写”时若有其它写入已提交，
+	// SQLite 会立即返回 database is locked 而不走 busy_timeout（例如保存设置与日志写入并发）。
+	dsn := sqlitePath + "?_busy_timeout=5000&_journal_mode=WAL&_foreign_keys=on&_txlock=immediate"
 	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{
 		Logger: gormLogger.Default.LogMode(gormLogger.Silent),
 		NowFunc: func() time.Time {

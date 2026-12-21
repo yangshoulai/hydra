@@ -71,7 +71,7 @@ func (h *SystemToolsHandler) Status(c *gin.Context) {
 		"oldest_request_at": oldest.CreatedAt, "migrations": versions, "jobs": h.components.Services.CronScheduler.JobStatus(),
 		"log_retention_days": h.components.Services.SettingService.GetInt(c.Request.Context(), models.SettingLogRetentionDays, 30),
 		"system_log_max_age": h.components.Services.SettingService.GetInt(c.Request.Context(), models.SettingLogFileMaxAge, 30),
-		"usage_retention":    "independent", "recorder_errors": h.components.Services.ProxyService.RecorderErrors(),
+		"usage_retention":    "independent", "recorder_errors": h.components.Services.ProxyService.RecorderErrors(), "recorder_queues": h.components.Services.ProxyService.RecorderQueues(),
 	}})
 }
 func fileSize(path string) int64 {
@@ -182,14 +182,17 @@ type diagnosticKey struct {
 	Reason    string `json:"reason"`
 }
 type diagnosticRoute struct {
-	ChannelID     uint            `json:"channel_id"`
-	ChannelName   string          `json:"channel_name"`
-	ModelConfigID uint            `json:"model_config_id"`
-	ChannelModel  string          `json:"channel_model"`
-	Weight        int             `json:"weight"`
-	Available     bool            `json:"available"`
-	Reasons       []string        `json:"reasons"`
-	Keys          []diagnosticKey `json:"keys"`
+	ChannelID     uint   `json:"channel_id"`
+	ChannelName   string `json:"channel_name"`
+	ModelConfigID uint   `json:"model_config_id"`
+	ChannelModel  string `json:"channel_model"`
+	Weight        int    `json:"weight"`
+	Priority      int    `json:"priority"`
+	Available     bool   `json:"available"`
+	// ActiveTier 是否处于当前生效的优先级层（可用路由中优先级最高的一层）
+	ActiveTier bool            `json:"active_tier"`
+	Reasons    []string        `json:"reasons"`
+	Keys       []diagnosticKey `json:"keys"`
 }
 
 func (h *SystemToolsHandler) RouteDiagnosis(c *gin.Context) {
@@ -229,7 +232,7 @@ func (h *SystemToolsHandler) RouteDiagnosis(c *gin.Context) {
 			if config.Model != q.Model {
 				continue
 			}
-			route := diagnosticRoute{ChannelID: channel.ID, ChannelName: channel.Name, ModelConfigID: config.ID, ChannelModel: config.ChannelModel, Weight: config.Weight, Reasons: []string{}, Keys: []diagnosticKey{}}
+			route := diagnosticRoute{ChannelID: channel.ID, ChannelName: channel.Name, ModelConfigID: config.ID, ChannelModel: config.ChannelModel, Weight: config.Weight, Priority: config.Priority, Reasons: []string{}, Keys: []diagnosticKey{}}
 			if channel.Status != "active" {
 				route.Reasons = append(route.Reasons, "渠道已停用")
 			}
@@ -282,15 +285,28 @@ func (h *SystemToolsHandler) RouteDiagnosis(c *gin.Context) {
 			routes = append(routes, route)
 		}
 	}
+	topPriority, hasAvailable := 0, false
+	for _, route := range routes {
+		if route.Available && (!hasAvailable || route.Priority > topPriority) {
+			topPriority, hasAvailable = route.Priority, true
+		}
+	}
+	for i := range routes {
+		routes[i].ActiveTier = routes[i].Available && routes[i].Priority == topPriority
+	}
 	c.JSON(200, gin.H{"data": routes, "token_permission_checked": tokenChecked, "note": fmt.Sprintf("只读诊断，共 %d 个模型配置；未发起模型请求或领取熔断探测名额", len(routes))})
 }
 
 func (h *SystemToolsHandler) Performance(c *gin.Context) {
 	group := c.DefaultQuery("group", "model")
 	field := "model"
-	if group == "channel" {
+	switch group {
+	case "model":
+	case "channel":
 		field = "final_channel_name"
-	} else if group != "model" {
+	case "channel_model":
+		field = "(final_channel_name || ' / ' || final_channel_model)"
+	default:
 		c.JSON(400, gin.H{"error": "统计分组无效"})
 		return
 	}
@@ -303,11 +319,14 @@ func (h *SystemToolsHandler) Performance(c *gin.Context) {
 		FirstP95          *int64 `json:"first_p95_ms"`
 		RetryRequests     int    `json:"retry_requests"`
 		RecoveredRequests int    `json:"recovered_requests"`
+		SuccessRequests   int    `json:"success_requests"`
+		// OutputTPS 成功请求的输出吞吐（输出 token / 首字之后的生成耗时）
+		OutputTPS *float64 `json:"output_tokens_per_sec"`
 	}
 	var rows []row
 	// 分组字段只来自固定白名单。首内容耗时不包含 Hydra 自行注入的保活空白。
 	query := fmt.Sprintf(`WITH durations AS (
- SELECT %s AS name,duration_ms,retry_count,success,ROW_NUMBER() OVER(PARTITION BY %s ORDER BY duration_ms) AS rn,COUNT(*) OVER(PARTITION BY %s) AS n
+ SELECT %s AS name,duration_ms,first_content_ms,completion_tokens,retry_count,success,ROW_NUMBER() OVER(PARTITION BY %s ORDER BY duration_ms) AS rn,COUNT(*) OVER(PARTITION BY %s) AS n
  FROM request_logs WHERE created_at >= ? AND processing_status = 'completed' AND %s <> ''
  ), firsts AS (
  SELECT %s AS name,first_content_ms,ROW_NUMBER() OVER(PARTITION BY %s ORDER BY first_content_ms) AS rn,COUNT(*) OVER(PARTITION BY %s) AS n
@@ -316,6 +335,9 @@ func (h *SystemToolsHandler) Performance(c *gin.Context) {
  SELECT name,MAX(CASE WHEN rn=(n*50+99)/100 THEN first_content_ms END) AS first_p50_ms,MAX(CASE WHEN rn=(n*95+99)/100 THEN first_content_ms END) AS first_p95_ms FROM firsts GROUP BY name
  ) SELECT d.name,COUNT(*) AS requests,MAX(CASE WHEN rn=(n*50+99)/100 THEN duration_ms END) AS p50,MAX(CASE WHEN rn=(n*95+99)/100 THEN duration_ms END) AS p95,
  SUM(CASE WHEN retry_count>0 THEN 1 ELSE 0 END) AS retry_requests,SUM(CASE WHEN retry_count>0 AND success=1 THEN 1 ELSE 0 END) AS recovered_requests,
+ SUM(CASE WHEN success=1 THEN 1 ELSE 0 END) AS success_requests,
+ SUM(CASE WHEN success=1 AND completion_tokens>0 AND first_content_ms IS NOT NULL AND duration_ms>first_content_ms THEN completion_tokens END)*1000.0/
+ NULLIF(SUM(CASE WHEN success=1 AND completion_tokens>0 AND first_content_ms IS NOT NULL AND duration_ms>first_content_ms THEN duration_ms-first_content_ms END),0) AS output_tps,
  MAX(f.first_p50_ms) AS first_p50,MAX(f.first_p95_ms) AS first_p95 FROM durations d LEFT JOIN first_stats f ON f.name=d.name GROUP BY d.name ORDER BY requests DESC`, field, field, field, field, field, field, field, field)
 	since := time.Now().Add(-24 * time.Hour)
 	if err := h.components.DB.WithContext(c.Request.Context()).Raw(query, since, since).Scan(&rows).Error; err != nil {

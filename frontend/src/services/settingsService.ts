@@ -18,9 +18,12 @@ export interface Setting {
 }
 
 export interface TestNotificationRequest {
-  channel: 'telegram'
+  channel: 'telegram' | 'webhook'
   telegram_bot_token?: string
   telegram_chat_id?: string
+  webhook_url?: string
+  webhook_format?: string
+  webhook_secret?: string
 }
 
 // Settings API client

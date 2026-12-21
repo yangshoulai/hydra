@@ -26,6 +26,9 @@ type ChannelKeyBreaker struct {
 	lastFailure   time.Time
 	lastSuccess   time.Time
 	probeInFlight bool
+	// blockedUntil 上游明确告知的限流解除时间（Retry-After 等），期间不参与路由，
+	// 与连续失败计数驱动的冷却状态机相互独立。
+	blockedUntil time.Time
 
 	// 配置参数
 	failureThreshold int           // 失败阈值
@@ -41,6 +44,7 @@ func (kb *ChannelKeyBreaker) RecordSuccess() KeyState {
 	kb.lastSuccess = time.Now()
 	kb.failureCount = 0
 	kb.probeInFlight = false
+	kb.blockedUntil = time.Time{}
 
 	kb.state = KeyStateActive
 	return oldState
@@ -80,6 +84,9 @@ func (kb *ChannelKeyBreaker) IsAvailable() bool {
 	kb.mu.RLock()
 	defer kb.mu.RUnlock()
 
+	if time.Now().Before(kb.blockedUntil) {
+		return false
+	}
 	state := kb.state
 	if state == KeyStateActive {
 		return true
@@ -98,6 +105,9 @@ func (kb *ChannelKeyBreaker) TryAcquireProbe() (bool, bool) {
 	kb.mu.Lock()
 	defer kb.mu.Unlock()
 
+	if time.Now().Before(kb.blockedUntil) {
+		return false, false
+	}
 	if kb.state == KeyStateActive {
 		return true, false
 	}
@@ -135,4 +145,23 @@ func (kb *ChannelKeyBreaker) UpdateConfig(failureThreshold int, coolingDuration 
 
 	kb.failureThreshold = failureThreshold
 	kb.coolingDuration = coolingDuration
+}
+
+// BlockUntil 在 until 之前暂停该 Key 的路由；仅延长、不缩短已有的阻断时间。
+// 返回是否更新了阻断时间。
+func (kb *ChannelKeyBreaker) BlockUntil(until time.Time) bool {
+	kb.mu.Lock()
+	defer kb.mu.Unlock()
+	if !until.After(kb.blockedUntil) {
+		return false
+	}
+	kb.blockedUntil = until
+	return true
+}
+
+// BlockedUntil 返回当前限流阻断截止时间（零值表示未阻断）。
+func (kb *ChannelKeyBreaker) BlockedUntil() time.Time {
+	kb.mu.RLock()
+	defer kb.mu.RUnlock()
+	return kb.blockedUntil
 }

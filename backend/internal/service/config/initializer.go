@@ -301,6 +301,11 @@ var DefaultSettings = []models.SystemSetting{
 		ValueType: "string",
 		Remark:    "Telegram Chat ID",
 	},
+	{Key: models.SettingMetricsEnabled, Value: "false", ValueType: "bool", Remark: "是否开放 /metrics Prometheus 指标"},
+	{Key: models.SettingMetricsToken, Value: "", ValueType: "string", Remark: "/metrics 访问令牌（Bearer），为空表示不校验"},
+	{Key: models.SettingNotificationWebhookURL, Value: "", ValueType: "string", Remark: "Webhook 通知地址"},
+	{Key: models.SettingNotificationWebhookFormat, Value: models.WebhookFormatGeneric, ValueType: "string", Remark: "Webhook 消息格式"},
+	{Key: models.SettingNotificationWebhookSecret, Value: "", ValueType: "string", Remark: "Webhook 签名密钥（飞书/钉钉加签）"},
 }
 
 const defaultModelTestClientHeaderProfilesJSON = `[

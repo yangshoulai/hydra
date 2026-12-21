@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/yangshoulai/hydra/internal/models"
@@ -205,4 +206,40 @@ func (r *ChannelRepository) FindByModel(ctx context.Context, unifiedModel string
 		r.routeCache.set(cacheKey, channels, version)
 	}
 	return channels, err
+}
+
+// BatchUpdate 在单个事务内批量更新渠道字段（仅允许 status / weight）；任一 ID 不存在时整体失败
+func (r *ChannelRepository) BatchUpdate(ctx context.Context, ids []uint, updates map[string]any) error {
+	for key := range updates {
+		if key != "status" && key != "weight" {
+			return fmt.Errorf("unsupported batch field: %s", key)
+		}
+	}
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var count int64
+		if err := tx.Model(&models.Channel{}).Where("id IN ?", ids).Count(&count).Error; err != nil {
+			return err
+		}
+		if int(count) != len(ids) {
+			return gorm.ErrRecordNotFound
+		}
+		return tx.Model(&models.Channel{}).Where("id IN ?", ids).Updates(updates).Error
+	})
+	if err == nil {
+		touchRouteDataVersion()
+	}
+	return err
+}
+
+// FindByName 按名称查询渠道（不预加载关联）；不存在时返回 (nil, nil)
+func (r *ChannelRepository) FindByName(ctx context.Context, name string) (*models.Channel, error) {
+	var channel models.Channel
+	err := r.db.WithContext(ctx).Where("name = ?", name).First(&channel).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &channel, nil
 }

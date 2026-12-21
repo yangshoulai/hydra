@@ -46,6 +46,14 @@
           <pre v-if="full.log.error_message" class="failure__message">{{ full.log.error_message }}</pre>
         </section>
 
+        <RequestReplayPanel
+          v-if="full.has_request_body"
+          :trace-id="full.log.trace_id"
+          :model="full.log.model"
+          :endpoint-type="full.log.endpoint_type"
+          :default-config-id="full.log.final_model_config_id || undefined"
+        />
+
         <!-- 请求信息 -->
         <section class="block">
           <h4 class="block__title">请求信息</h4>
@@ -194,6 +202,7 @@ import { CopyOutline, DownloadOutline } from '@vicons/ionicons5'
 import { requestLogService, type RequestLogAttempt, type RequestLogFull } from '@/services/requestLogService'
 import BodySection from '@/components/BodySection.vue'
 import TokenUsageDetails from '@/components/TokenUsageDetails.vue'
+import RequestReplayPanel from '@/components/RequestReplayPanel.vue'
 import { formatUSD } from '@/utils/number'
 
 const props = defineProps<{

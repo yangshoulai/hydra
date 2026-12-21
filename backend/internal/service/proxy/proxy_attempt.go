@@ -134,6 +134,10 @@ func (ps *ProxyService) attemptOnce(c *gin.Context, proxyCtx *ProxyContext, rout
 			attempt.Usage = endpoint.ParseUsage(proxyCtx.Endpoint.GetType(), "", false)
 		}
 		attempt.CostUSD = ps.estimateCost(c.Request.Context(), attempt.Model, attempt.Usage)
+		if ps.quota != nil {
+			prompt, completion := attempt.Usage.LegacyCounts()
+			ps.quota.AddUsage(getAccessTokenIDFromContext(c), prompt+completion, attempt.CostUSD)
+		}
 		ps.rememberResponse(c, proxyCtx, attempt)
 		if proxyCtx.SuppressLogging {
 			return
@@ -178,7 +182,7 @@ func (ps *ProxyService) attemptOnce(c *gin.Context, proxyCtx *ProxyContext, rout
 
 	if !proxyCtx.IsStreamRequest {
 		keepaliveCfg := ps.getNonStreamKeepaliveConfig()
-		if keepaliveCfg.Enabled {
+		if keepaliveCfg.Enabled && endpoint.SupportsJSONKeepalive(proxyCtx.Endpoint) {
 			handleErr := ps.handleNonStreamAttemptWithKeepalive(c, proxyCtx, routeResult, upstreamReq, keepaliveCfg)
 			return ps.decideAfterHandle(c, proxyCtx, routeResult, handleErr)
 		}
@@ -207,6 +211,7 @@ func (ps *ProxyService) attemptOnce(c *gin.Context, proxyCtx *ProxyContext, rout
 	failureType, failureScope, errMsg := ps.classifyResponseErrorWithBody(upstreamResp, requestErr)
 	if failureType != FailureTypeNone {
 		// 失败分支：调试模式下读完 body 再走 drain；非调试直接 drain
+		ps.applyUpstreamRetryAfter(proxyCtx, routeResult, upstreamResp, errMsg)
 		ps.captureUpstreamResponse(attempt, upstreamResp, proxyCtx.DebugMode)
 		drainAndCloseBody(upstreamResp)
 		attempt.FailureType = failureType
@@ -380,8 +385,12 @@ func (ps *ProxyService) handleStreamUpstream(
 	}()
 
 	// 转发接管 body，并在调试模式下同步写入渠道流式响应日志。
-	streamBody, collector, closeUpstreamSpool := ps.captureUpstreamStream(proxyCtx.TraceID, attempt.AttemptNum, upstreamResp.Body, proxyCtx.DebugMode, proxyCtx.Endpoint.GetType())
+	streamBody, collector, closeUpstreamSpool := ps.captureUpstreamStream(proxyCtx.TraceID, attempt.AttemptNum, upstreamResp.Body, proxyCtx.DebugMode, routeResult.upstreamProtocol(proxyCtx.Endpoint.GetType()))
 	upstreamResp.Body = streamBody
+	// 协议转换：用量采集看到的是上游原始流，客户端收到的是转换后的流
+	if converter, ok := routeResult.converterFor(proxyCtx.Endpoint.GetType()); ok {
+		upstreamResp.Body = converter.ConvertStream(streamBody, routeResult.Model, proxyCtx.RequestBody)
+	}
 	defer func() {
 		attempt.UpstreamResponseBodySize = closeUpstreamSpool()
 		attempt.Usage = collector.Result()
@@ -491,7 +500,7 @@ func (ps *ProxyService) handleNonStreamUpstream(
 	defer func() { _ = upstreamResp.Body.Close() }()
 
 	body, readErr := readResponseBody(upstreamResp.Body, ps.getMaxResponseBytes())
-	ps.captureAttemptUsage(proxyCtx, attempt, body)
+	ps.captureAttemptUsage(proxyCtx, attempt, routeResult, body)
 	if readErr != nil {
 		if ps.isTotalBudgetExceeded(c, proxyCtx, readErr) {
 			ps.finalizeAttempt(attempt, upstreamResp, false, ErrRequestTotalTimeout.Error())
@@ -511,6 +520,12 @@ func (ps *ProxyService) handleNonStreamUpstream(
 	}
 	if attempt != nil && proxyCtx.DebugMode {
 		attempt.UpstreamResponseBody = append([]byte(nil), body...)
+	}
+
+	body, convertErr := ps.convertNonStreamBody(proxyCtx, routeResult, upstreamResp, body)
+	if convertErr != nil {
+		ps.markAttemptRetry(attempt, upstreamResp, FailureTypeSoft, FailureScopeModelConfig, stageNonStreamForward, convertErr.Error())
+		return NewRetryableProxyError(convertErr, FailureTypeSoft, FailureScopeModelConfig, "协议转换失败")
 	}
 
 	responseReadyAt := time.Now()
@@ -850,14 +865,42 @@ func (ps *ProxyService) recordTokenUsageAsync(routeResult *RouteResult, accessTo
 	})
 }
 
-func (ps *ProxyService) captureAttemptUsage(proxyCtx *ProxyContext, attempt *AttemptRecord, body []byte) {
+func (ps *ProxyService) captureAttemptUsage(proxyCtx *ProxyContext, attempt *AttemptRecord, routeResult *RouteResult, body []byte) {
 	if attempt == nil {
 		return
 	}
-	collector := endpoint.NewUsageCollector(proxyCtx.Endpoint.GetType())
+	collector := endpoint.NewUsageCollector(routeResult.upstreamProtocol(proxyCtx.Endpoint.GetType()))
 	collector.ObserveJSON(body)
 	attempt.Usage = collector.Result()
 	attempt.ResponseID = collector.ResponseID
 	attempt.ResponseModel = collector.ResponseModel
 	attempt.ServiceTier = collector.ServiceTier
+}
+
+// applyUpstreamRetryAfter 对 429 响应解析上游的限流解除提示，
+// 在提示时间到达前暂停该 Key 的路由，避免在限流窗口内反复试探。
+func (ps *ProxyService) applyUpstreamRetryAfter(proxyCtx *ProxyContext, routeResult *RouteResult, resp *http.Response, reason string) {
+	if resp == nil || resp.StatusCode != http.StatusTooManyRequests || routeResult == nil || routeResult.Key == nil || ps.circuitManager == nil {
+		return
+	}
+	wait := parseRetryAfter(resp.Header, time.Now())
+	if wait <= 0 {
+		return
+	}
+	ps.circuitManager.BlockKeyUntil(routeResult.Key.ID, routeResult.Channel.ID, routeResult.Channel.Name, time.Now().Add(wait), reason, proxyCtx.TraceID)
+}
+
+// convertNonStreamBody 需要协议转换时把上游 2xx 响应体转换为客户端协议。
+func (ps *ProxyService) convertNonStreamBody(proxyCtx *ProxyContext, routeResult *RouteResult, resp *http.Response, body []byte) ([]byte, error) {
+	converter, ok := routeResult.converterFor(proxyCtx.Endpoint.GetType())
+	if !ok || resp == nil || resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return body, nil
+	}
+	converted, err := converter.ConvertResponse(body, routeResult.Model)
+	if err != nil {
+		return body, err
+	}
+	resp.Header.Set("Content-Type", "application/json")
+	resp.Header.Del("Content-Encoding")
+	return converted, nil
 }

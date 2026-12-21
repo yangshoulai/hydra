@@ -338,11 +338,16 @@ func (s *SettingService) getDefaultCategory(key string) string {
 		key == models.SettingModelCatalogSyncInterval ||
 		key == models.SettingModelCatalogSourceURL:
 		return "model_catalog"
+	case key == models.SettingMetricsEnabled || key == models.SettingMetricsToken:
+		return "metrics"
 	case key == models.SettingNotificationEnabled ||
 		key == models.SettingNotificationChannel ||
 		key == models.SettingNotificationEvents ||
 		key == models.SettingNotificationTelegramBotToken ||
-		key == models.SettingNotificationTelegramChatID:
+		key == models.SettingNotificationTelegramChatID ||
+		key == models.SettingNotificationWebhookURL ||
+		key == models.SettingNotificationWebhookFormat ||
+		key == models.SettingNotificationWebhookSecret:
 		return "notification"
 	default:
 		return "unknown"
@@ -641,13 +646,38 @@ func (s *SettingService) validateValue(key string, value string) error {
 		default:
 			return &SettingValidationError{message: "日志格式必须是 text 或 json"}
 		}
+	case models.SettingMetricsEnabled:
+		if _, err := strconv.ParseBool(trimmed); err != nil {
+			return &SettingValidationError{message: "指标开关必须是 true 或 false"}
+		}
+	case models.SettingMetricsToken:
+		if strings.ContainsAny(trimmed, " \t\r\n") {
+			return &SettingValidationError{message: "指标访问令牌不能包含空白字符"}
+		}
 	case models.SettingNotificationEnabled:
 		if _, err := strconv.ParseBool(trimmed); err != nil {
 			return &SettingValidationError{message: "通知总开关必须是 true 或 false"}
 		}
 	case models.SettingNotificationChannel:
-		if trimmed != "" && trimmed != models.NotificationChannelTelegram {
-			return &SettingValidationError{message: "通知渠道当前仅支持 telegram"}
+		if trimmed != "" && trimmed != models.NotificationChannelTelegram && trimmed != models.NotificationChannelWebhook {
+			return &SettingValidationError{message: "通知渠道仅支持 telegram 或 webhook"}
+		}
+	case models.SettingNotificationWebhookURL:
+		if trimmed != "" {
+			parsed, err := url.Parse(trimmed)
+			if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+				return &SettingValidationError{message: "Webhook 地址必须是有效的 http(s) 地址"}
+			}
+		}
+	case models.SettingNotificationWebhookFormat:
+		switch trimmed {
+		case "", models.WebhookFormatGeneric, models.WebhookFormatFeishu, models.WebhookFormatWeCom, models.WebhookFormatDingTalk:
+		default:
+			return &SettingValidationError{message: "Webhook 格式必须是 generic / feishu / wecom / dingtalk"}
+		}
+	case models.SettingNotificationWebhookSecret:
+		if strings.ContainsAny(trimmed, " \t\r\n") {
+			return &SettingValidationError{message: "Webhook 签名密钥不能包含空白字符"}
 		}
 	case models.SettingNotificationEvents:
 		if err := validateNotificationEvents(trimmed); err != nil {
@@ -692,10 +722,9 @@ func validateNotificationEvents(value string) error {
 		return &SettingValidationError{message: "通知发送配置必须是 JSON 字符串数组"}
 	}
 
-	supportedEvents := map[string]bool{
-		models.NotificationEventCircuitBreaker:      true,
-		models.NotificationEventAdminLogin:          true,
-		models.NotificationEventAdminPasswordChange: true,
+	supportedEvents := make(map[string]bool, len(models.SupportedNotificationEvents))
+	for _, event := range models.SupportedNotificationEvents {
+		supportedEvents[event] = true
 	}
 	for _, event := range events {
 		if !supportedEvents[event] {
@@ -813,6 +842,9 @@ func safeSettingValueForLog(key, value string) string {
 	switch key {
 	case models.SettingSecurityJWTSecret,
 		models.SettingNotificationTelegramBotToken,
+		models.SettingNotificationWebhookSecret,
+		models.SettingNotificationWebhookURL,
+		models.SettingMetricsToken,
 		models.SettingModelTestClientHeaderProfiles:
 		if strings.TrimSpace(value) == "" {
 			return ""

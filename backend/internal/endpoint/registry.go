@@ -8,6 +8,7 @@ import (
 // Registry 端点注册中心
 type Registry struct {
 	endpoints map[string]Endpoint // type -> endpoint
+	order     []string            // 注册顺序，保证列表输出稳定
 	mu        sync.RWMutex
 }
 
@@ -35,6 +36,9 @@ func NewDefaultRegistry() *Registry {
 func (r *Registry) Register(ep Endpoint) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if _, exists := r.endpoints[ep.GetType()]; !exists {
+		r.order = append(r.order, ep.GetType())
+	}
 	r.endpoints[ep.GetType()] = ep
 }
 
@@ -55,9 +59,9 @@ func (r *Registry) GetAll() []Endpoint {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
-	result := make([]Endpoint, 0, len(r.endpoints))
-	for _, ep := range r.endpoints {
-		result = append(result, ep)
+	result := make([]Endpoint, 0, len(r.order))
+	for _, typ := range r.order {
+		result = append(result, r.endpoints[typ])
 	}
 	return result
 }

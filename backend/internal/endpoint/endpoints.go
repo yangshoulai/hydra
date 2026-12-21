@@ -9,5 +9,10 @@ func DefaultEndpoints() []Endpoint {
 		&ImagesGenerationsEndpoint{},
 		&ImagesEditEndpoint{},
 		&MessagesEndpoint{},
+		&EmbeddingsEndpoint{},
+		&AudioSpeechEndpoint{},
+		NewAudioTranscriptionsEndpoint(),
+		NewAudioTranslationsEndpoint(),
+		&RerankEndpoint{},
 	}
 }

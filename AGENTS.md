@@ -63,7 +63,18 @@ UI 框架为 **Naive UI 2.43+**，整体风格黑白极简。下面是几条在�
 - ID 70px，状态 86~90px，时间列 160~170px。
 - 名称/主字段用 `minWidth`，其它列用定宽，保证视觉节奏一致。
 - 操作列 fixed:'right'，宽度 140~170px，操作按钮用 `class="table-action-btn"` + `NTooltip` 圆形图标。
+- 表格必须设置 `locale.emptyText`，空态文案说明「为什么为空 / 下一步做什么」，加载中显示「加载中...」。
 - **表格空值直接留空**：render 返回 `''`，不要用 `—`、`-`、「未设置 / 未上报」等占位符。复合单元格只展示已知部分（如只有输入价时显示「输入 $1.2」）。后端日志摘要里的 `-` 占位符不得入库；历史数据中的 `-` 在展示层视同为空。
+
+### 组件拆分
+
+- 大页面按功能块拆分：令牌相关放 `components/token/`，设置页子块放 `components/settings/`，可复用的纯函数放 `src/utils/` 并配 `__tests__` 单测。
+- 列表页通过 `composables/useRouteSearch` 支持 `?q=关键字`（预填名称筛选）与 `?open=<id>`（打开编辑器），⌘K 全局搜索（`CommandPalette.vue`）依赖这一约定，新增列表页时一并接入。
+
+### 前端工具链
+
+- 包管理器为 pnpm（`pnpm-lock.yaml` 为准）。
+- `pnpm lint`（ESLint 9 flat config + vue/ts 推荐规则）、`pnpm test`（Vitest，`src/**/*.test.ts`）、`pnpm build`（含 vue-tsc 类型检查）。
 
 ## 后端（backend/）
 
@@ -76,6 +87,10 @@ UI 框架为 **Naive UI 2.43+**，整体风格黑白极简。下面是几条在�
 - 批量写操作（如渠道模型「应用同步结果」`modelsync.ApplyChanges`）必须先整体校验、再在单个事务内写入（删除 → 更新 → 新增），并校验每条记录属于当前渠道；熔断器等内存状态只在事务提交后清理
 - `migration/` — 数据迁移
 - `models/` — GORM 模型
+- `service/convert/` — 协议转换（Anthropic Messages ⇄ OpenAI Chat，含流式）
+- `service/quota/` — 令牌预算 / RPM / TPM / 并发（内存滑动窗口）
+- `service/balance/` — 渠道密钥余额查询
+- `service/metrics/` — Prometheus 文本指标（无第三方依赖）
 
 ### 模型与模型库
 
@@ -92,14 +107,40 @@ UI 框架为 **Naive UI 2.43+**，整体风格黑白极简。下面是几条在�
 - 费用由 `service/pricing` 在写入时按当时的模型价格估算并快照到 `request_usage_records.cost_usd`（每次尝试，含重试）、`request_logs.cost_usd`（最终响应）、`request_log_attempts.cost_usd`，并累加到 `access_tokens.cost_usd`。输入/输出用量不完整或价格未知时为 NULL，不要当 0 处理；历史记录不回填。
 - 计费口径：输入总量含缓存读写，非缓存输入 × 输入价 + 缓存读 × 缓存读价 + 缓存写 × 缓存写价（缺省按输入价）+ 输出（含推理）× 输出价。模型价格变化后需调用 `pricing.Book.Invalidate()`（模型服务与模型库同步已接入）。
 
+### 路由、熔断与稳定性
+
+- 渠道模型配置有 `priority`（-100..100，越大越优先）：只在最高优先级的可用候选里按权重分配，整层不可用才降级。非严格会话粘滞仅在最高层内生效。路由诊断（系统设置）会标出生效层。
+- `protocol_map`（客户端端点 → 上游端点）启用协议转换：请求体在 `request_builder` 中转换、路径切换为上游端点路径，响应 / SSE 在用量采集之后再转换回客户端协议。可用组合由 `convert.Supported` 定义并经 `GET /admin/api/endpoints/conversions` 暴露，保存时用 `convert.SanitizeProtocolMap` 校验。
+- 渠道 `body_rules` 在协议转换后作用于上游 JSON 请求体（set / default / delete / max / min），`model` 字段受保护；数字用 `UseNumber` 解析以免精度丢失。
+- 413 / 422 与 400 一样视为软失败：会换渠道重试，但不计入熔断。
+- 上游 429/503 的 `Retry-After`（及 `x-ratelimit-reset-*`、`anthropic-ratelimit-*-reset`）会让对应密钥进入限流冷却（`BlockKeyUntil`，1 秒 ~ 1 小时），期间不参与路由、不消耗失败计数。
+- 熔断状态每次转换写入 `circuit_events`（冷却、停用、限流、恢复、手动清除），随请求日志保留期清理；仪表盘有事件时间线。
+- 关停时先进入 draining：`/ready` 返回 503，等待在途请求结束后再关闭。
+- SQLite DSN 使用 `_txlock=immediate`，避免 WAL 下「先读后写」的事务在并发写入时立即报 database is locked；不要移除。
+
+### 令牌配额
+
+- `access_tokens` 的 `budget_usd`/`budget_period`（total/monthly/daily）、`rpm_limit`、`tpm_limit`、`max_concurrency`，0 / NULL 表示不限制。由 `middleware.QuotaGuard` 在限流之后检查，超限返回 OpenAI 风格 429（`rate_limit_exceeded` / `insufficient_quota` / `concurrency_limit_exceeded`）。
+- 预算按写入时估算的费用累计（价格未知的请求不计），用量在每次尝试结束时 `quota.AddUsage`。修改令牌配额后调用 `quota.Manager.Invalidate`。
+
+### 诊断与运维
+
+- 调试模式下保存原始客户端请求体（`<trace>_request.body.log`），请求详情可「重放」到任意渠道模型（不经熔断 / 负载均衡、不写日志）。
+- 请求日志支持按失败类型 / 范围、状态码、首字延迟筛选与排序，`GET /request-logs/export` 导出 CSV（最多 5 万行）。
+- `/metrics` 由设置 `metrics_enabled` 控制（默认关闭，返回 404），`metrics_token` 非空时要求 Bearer 鉴权。
+- 通知渠道为 telegram 或 webhook（generic / feishu / wecom / dingtalk，可签名）；新增通知事件需同时加到 `models.SupportedNotificationEvents` 与设置页事件列表。需要去重的事件用 `Event.DedupKey` + `DedupWindow`。
+- 配置包（`/system/config-bundle`）导入在单事务内按名称合并、已存在则跳过；渠道克隆不复制密钥且默认停用。
+
 ## 本地开发
 
 ```bash
 # 前端
 cd frontend
-npm install
-npm run dev
-npm run build   # 会先跑 vue-tsc 类型检查
+pnpm install
+pnpm dev
+pnpm lint
+pnpm test
+pnpm build   # 会先跑 vue-tsc 类型检查
 
 # 后端
 cd backend
@@ -113,3 +154,4 @@ go run ./cmd/...
 3. 新建/编辑按钮是否放在表格头工具栏右侧？是否只有一个实心主按钮、没有 info/warning 按钮？
 4. 折叠菜单栏在切换时是否有宽度抖动？
 5. 新建类弹窗/抽屉是否允许点击遮罩关闭？
+6. 表格是否设置了空态文案？表格操作图标是否避免了 `info` / `warning` 类型？

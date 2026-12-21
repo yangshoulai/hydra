@@ -11,6 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/yangshoulai/hydra/internal/models"
 	"github.com/yangshoulai/hydra/internal/repository"
+	"github.com/yangshoulai/hydra/internal/service/quota"
 	"log/slog"
 )
 
@@ -18,16 +19,50 @@ import (
 type TokensHandler struct {
 	logger    *slog.Logger
 	tokenRepo *repository.AccessTokenRepository
+	logRepo   *repository.RequestLogRepository
+	quota     *quota.Manager
 }
 
 // NewTokensHandler 创建访问令牌管理处理器
 func NewTokensHandler(
 	logger *slog.Logger,
 	tokenRepo *repository.AccessTokenRepository,
+	logRepo *repository.RequestLogRepository,
+	quotaManager *quota.Manager,
 ) *TokensHandler {
 	return &TokensHandler{
 		logger:    logger,
 		tokenRepo: tokenRepo,
+		logRepo:   logRepo,
+		quota:     quotaManager,
+	}
+}
+
+// TokenLimits 令牌配额字段（创建、更新与列表共用）
+type TokenLimits struct {
+	BudgetUSD      *float64 `json:"budget_usd" binding:"omitempty,gte=0"`
+	BudgetPeriod   string   `json:"budget_period" binding:"omitempty,oneof=total monthly daily"`
+	RPMLimit       int      `json:"rpm_limit" binding:"omitempty,min=0,max=1000000"`
+	TPMLimit       int      `json:"tpm_limit" binding:"omitempty,min=0,max=1000000000"`
+	MaxConcurrency int      `json:"max_concurrency" binding:"omitempty,min=0,max=10000"`
+}
+
+func (l TokenLimits) apply(token *models.AccessToken) {
+	token.BudgetUSD = nil
+	if l.BudgetUSD != nil && *l.BudgetUSD > 0 {
+		budget := *l.BudgetUSD
+		token.BudgetUSD = &budget
+	}
+	token.BudgetPeriod = quota.NormalizePeriod(l.BudgetPeriod)
+	token.RPMLimit = l.RPMLimit
+	token.TPMLimit = l.TPMLimit
+	token.MaxConcurrency = l.MaxConcurrency
+}
+
+func limitsOf(token *models.AccessToken) TokenLimits {
+	return TokenLimits{
+		BudgetUSD: token.BudgetUSD, BudgetPeriod: quota.NormalizePeriod(token.BudgetPeriod),
+		RPMLimit: token.RPMLimit, TPMLimit: token.TPMLimit, MaxConcurrency: token.MaxConcurrency,
 	}
 }
 
@@ -45,6 +80,8 @@ type TokenListResponse struct {
 	CompletionTokens int64    `json:"completion_tokens"`
 	CostUSD          float64  `json:"cost_usd"`
 	AllowedModels    []string `json:"allowed_models"`
+	TokenLimits
+	Quota quota.Snapshot `json:"quota"`
 }
 
 // TokenListRequest 令牌列表请求
@@ -71,6 +108,7 @@ type CreateTokenRequest struct {
 	Name          string   `json:"name" binding:"required,max=20"`
 	ExpiresAt     string   `json:"expires_at,omitempty"` // 过期时间，格式：2006-01-02 15:04:05，空字符串表示永不过期
 	AllowedModels []string `json:"allowed_models,omitempty"`
+	TokenLimits
 }
 
 // UpdateTokenModelsRequest 更新令牌模型权限
@@ -174,6 +212,8 @@ func (h *TokensHandler) GetTokens(c *gin.Context) {
 			CompletionTokens: token.CompletionTokens,
 			CostUSD:          token.CostUSD,
 			AllowedModels:    []string(token.AllowedModels),
+			TokenLimits:      limitsOf(token),
+			Quota:            h.quota.Snapshot(token.ID),
 		})
 	}
 
@@ -256,6 +296,7 @@ func (h *TokensHandler) CreateToken(c *gin.Context) {
 		ExpiresAt:     expiresAt,
 		AllowedModels: sanitizeAllowedModels(req.AllowedModels),
 	}
+	req.TokenLimits.apply(token)
 
 	if err := h.tokenRepo.Create(c.Request.Context(), token); err != nil {
 		h.logger.Error("创建令牌异常",
@@ -437,6 +478,8 @@ func (h *TokensHandler) RegisterRoutes(router *gin.RouterGroup) {
 		tokens.DELETE("/:id", h.DeleteToken)
 		tokens.PATCH("/:id/toggle", h.ToggleTokenStatus)
 		tokens.PATCH("/:id/models", h.UpdateTokenModels)
+		tokens.PATCH("/:id/limits", h.UpdateTokenLimits)
+		tokens.GET("/:id/usage", h.GetTokenUsage)
 	}
 }
 
@@ -479,4 +522,70 @@ func generateAccessToken() (string, error) {
 
 	// 添加前缀 "hydra-"
 	return "hydra-" + accessToken, nil
+}
+
+// UpdateTokenLimits 更新令牌配额
+// PATCH /admin/api/tokens/:id/limits
+func (h *TokensHandler) UpdateTokenLimits(c *gin.Context) {
+	var id uint
+	if _, err := fmt.Sscanf(c.Param("id"), "%d", &id); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid token ID"})
+		return
+	}
+	var req TokenLimits
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request body", "message": err.Error()})
+		return
+	}
+	token, err := h.tokenRepo.FindByID(c.Request.Context(), id)
+	if err != nil || token == nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Token not found"})
+		return
+	}
+	req.apply(token)
+	if err := h.tokenRepo.Update(c.Request.Context(), token); err != nil {
+		h.logger.Error("更新令牌配额异常", slog.Int64("token_id", int64(id)), slog.String("error", err.Error()))
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update token limits"})
+		return
+	}
+	h.quota.Invalidate(id)
+	c.JSON(http.StatusOK, gin.H{"message": "Token limits updated successfully", "data": limitsOf(token)})
+}
+
+// GetTokenUsage 令牌用量报表（按日趋势、按模型费用、最近错误）
+// GET /admin/api/tokens/:id/usage?days=7
+func (h *TokensHandler) GetTokenUsage(c *gin.Context) {
+	var id uint
+	if _, err := fmt.Sscanf(c.Param("id"), "%d", &id); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid token ID"})
+		return
+	}
+	days := 7
+	if _, err := fmt.Sscanf(c.DefaultQuery("days", "7"), "%d", &days); err != nil || days < 1 || days > 90 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "days 必须在 1-90 之间"})
+		return
+	}
+	token, err := h.tokenRepo.FindByID(c.Request.Context(), id)
+	if err != nil || token == nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Token not found"})
+		return
+	}
+	now := time.Now()
+	since := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).AddDate(0, 0, -(days - 1))
+	report, err := h.logRepo.BuildTokenUsageReport(c.Request.Context(), id, since)
+	if err != nil {
+		h.logger.Error("查询令牌用量异常", slog.Int64("token_id", int64(id)), slog.String("error", err.Error()))
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to load token usage"})
+		return
+	}
+	var periodSpent *float64
+	if start := quota.PeriodStart(token.BudgetPeriod, now); start != nil || token.BudgetUSD != nil {
+		if spent, err := h.tokenRepo.SpentSince(c.Request.Context(), id, start); err == nil {
+			periodSpent = &spent
+		}
+	}
+	c.JSON(http.StatusOK, gin.H{"data": gin.H{
+		"daily": report.Daily, "by_model": report.ByModel, "recent_errors": report.RecentErrors,
+		"limits": limitsOf(token), "quota": h.quota.Snapshot(id), "period_spent_usd": periodSpent,
+	}})
 }

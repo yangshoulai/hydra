@@ -1,6 +1,7 @@
 <template>
   <div class="key-health-table">
     <n-data-table
+      :locale="{ emptyText: '该渠道还没有密钥' }"
       :columns="columns"
       :data="displayData"
       :loading="loading"

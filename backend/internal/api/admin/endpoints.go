@@ -5,6 +5,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/yangshoulai/hydra/internal/endpoint"
+	"github.com/yangshoulai/hydra/internal/service/convert"
 )
 
 // EndpointHandler 端点管理处理器
@@ -25,4 +26,10 @@ func NewEndpointHandler() *EndpointHandler {
 func (h *EndpointHandler) GetEndpoints(c *gin.Context) {
 	endpoints := endpoint.GetAllInfo()
 	c.JSON(http.StatusOK, endpoints)
+}
+
+// GetConversions 返回支持的协议转换组合（客户端协议 → 可用的上游协议列表）
+// GET /admin/api/endpoints/conversions
+func (h *EndpointHandler) GetConversions(c *gin.Context) {
+	c.JSON(http.StatusOK, convert.Supported())
 }

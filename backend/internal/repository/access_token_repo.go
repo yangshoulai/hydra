@@ -203,3 +203,23 @@ func (r *AccessTokenRepository) ToggleStatus(ctx context.Context, id uint, statu
 		Where("id = ?", id).
 		Update("status", status).Error
 }
+
+// SpentSince 返回令牌在 since 之后的估算费用；since 为 nil 时返回累计费用。
+func (r *AccessTokenRepository) SpentSince(ctx context.Context, tokenID uint, since *time.Time) (float64, error) {
+	var total struct{ Total *float64 }
+	if since == nil {
+		err := r.db.WithContext(ctx).Model(&models.AccessToken{}).Select("cost_usd AS total").Where("id = ?", tokenID).Scan(&total).Error
+		if err != nil || total.Total == nil {
+			return 0, err
+		}
+		return *total.Total, nil
+	}
+	err := r.db.WithContext(ctx).Model(&models.RequestUsageRecord{}).
+		Select("SUM(cost_usd) AS total").
+		Where("access_token_id = ? AND created_at >= ?", tokenID, *since).
+		Scan(&total).Error
+	if err != nil || total.Total == nil {
+		return 0, err
+	}
+	return *total.Total, nil
+}

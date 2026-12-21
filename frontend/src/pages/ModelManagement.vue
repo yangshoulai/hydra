@@ -149,6 +149,7 @@
 
 <script setup lang="ts">
 import { computed, h, onMounted, reactive, ref } from 'vue'
+import { useRouteSearch } from '@/composables/useRouteSearch'
 import {
   type DataTableColumns,
   NButton,
@@ -523,7 +524,26 @@ function handleCopyModelName(model: Model, event: MouseEvent) {
     .catch(() => feedback.message?.error('复制失败'))
 }
 
-onMounted(refreshAll)
+let routeSearchApplied = false
+useRouteSearch({
+  search: (keyword) => {
+    filters.name = keyword
+    pagination.page = 1
+    routeSearchApplied = true
+    loadModels()
+  },
+  open: (id) => {
+    modelApi
+      .get(id)
+      .then((model) => openEdit(model))
+      .catch(() => feedback.message?.error('打开模型失败'))
+  },
+})
+
+onMounted(() => {
+  if (routeSearchApplied) loadMeta()
+  else refreshAll()
+})
 </script>
 
 <style scoped>

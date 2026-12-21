@@ -10,6 +10,7 @@ import (
 	"github.com/yangshoulai/hydra/internal/models"
 	"github.com/yangshoulai/hydra/internal/repository"
 	"github.com/yangshoulai/hydra/internal/service/circuit"
+	"github.com/yangshoulai/hydra/internal/service/convert"
 )
 
 // ChannelModelHandler 渠道模型配置处理器
@@ -37,26 +38,30 @@ func NewChannelModelHandler(
 
 // CreateModelConfigRequest 创建模型配置请求
 type CreateModelConfigRequest struct {
-	ChannelID     uint     `json:"channel_id" binding:"required"`
-	Model         string   `json:"model" binding:"required,max=100"`
-	ChannelModel  string   `json:"channel_model" binding:"required,max=100"`
-	Weight        int      `json:"weight" binding:"omitempty,min=1,max=1000"`
-	EndpointTypes []string `json:"endpoint_types" binding:"omitempty"`
-	KeyGroups     []string `json:"key_groups" binding:"omitempty"`
-	TestPrompt    string   `json:"test_prompt" binding:"omitempty,max=4000"`
-	Remark        string   `json:"remark" binding:"omitempty,max=200"`
+	ChannelID     uint              `json:"channel_id" binding:"required"`
+	Model         string            `json:"model" binding:"required,max=100"`
+	ChannelModel  string            `json:"channel_model" binding:"required,max=100"`
+	Weight        int               `json:"weight" binding:"omitempty,min=1,max=1000"`
+	Priority      int               `json:"priority" binding:"omitempty,min=-100,max=100"`
+	ProtocolMap   map[string]string `json:"protocol_map"`
+	EndpointTypes []string          `json:"endpoint_types" binding:"omitempty"`
+	KeyGroups     []string          `json:"key_groups" binding:"omitempty"`
+	TestPrompt    string            `json:"test_prompt" binding:"omitempty,max=4000"`
+	Remark        string            `json:"remark" binding:"omitempty,max=200"`
 }
 
 // UpdateModelConfigRequest 更新模型配置请求
 type UpdateModelConfigRequest struct {
-	Model         string   `json:"model" binding:"omitempty,max=100"`
-	ChannelModel  string   `json:"channel_model" binding:"omitempty,max=100"`
-	Weight        int      `json:"weight" binding:"omitempty,min=1,max=1000"`
-	EndpointTypes []string `json:"endpoint_types" binding:"omitempty"`
-	KeyGroups     []string `json:"key_groups" binding:"omitempty"`
-	TestPrompt    *string  `json:"test_prompt" binding:"omitempty,max=4000"`
-	Status        string   `json:"status" binding:"omitempty,oneof=active inactive"`
-	Remark        string   `json:"remark" binding:"omitempty,max=200"`
+	Model         string             `json:"model" binding:"omitempty,max=100"`
+	ChannelModel  string             `json:"channel_model" binding:"omitempty,max=100"`
+	Weight        int                `json:"weight" binding:"omitempty,min=1,max=1000"`
+	Priority      *int               `json:"priority" binding:"omitempty,min=-100,max=100"`
+	ProtocolMap   *map[string]string `json:"protocol_map"`
+	EndpointTypes []string           `json:"endpoint_types" binding:"omitempty"`
+	KeyGroups     []string           `json:"key_groups" binding:"omitempty"`
+	TestPrompt    *string            `json:"test_prompt" binding:"omitempty,max=4000"`
+	Status        string             `json:"status" binding:"omitempty,oneof=active inactive"`
+	Remark        string             `json:"remark" binding:"omitempty,max=200"`
 }
 
 // CreateChannelModel 创建渠道模型配置
@@ -121,12 +126,19 @@ func (h *ChannelModelHandler) CreateChannelModel(c *gin.Context) {
 	if weight <= 0 {
 		weight = channel.Weight
 	}
+	protocolMap, err := convert.SanitizeProtocolMap(req.ProtocolMap, endpointTypes)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
 
 	modelConfig := &models.ChannelModelConfig{
 		ChannelID:     req.ChannelID,
 		Model:         req.Model,
 		ChannelModel:  req.ChannelModel,
 		Weight:        weight,
+		Priority:      req.Priority,
+		ProtocolMap:   protocolMap,
 		EndpointTypes: endpointTypes,
 		KeyGroups:     models.KeyGroups(keyGroups),
 		TestPrompt:    req.TestPrompt,
@@ -223,6 +235,18 @@ func (h *ChannelModelHandler) UpdateChannelModel(c *gin.Context) {
 	}
 	if req.Weight > 0 {
 		modelConfig.Weight = req.Weight
+	}
+	if req.Priority != nil {
+		modelConfig.Priority = *req.Priority
+	}
+	if req.ProtocolMap != nil {
+		modelConfig.ProtocolMap = *req.ProtocolMap
+	}
+	if sanitized, err := convert.SanitizeProtocolMap(modelConfig.ProtocolMap, modelConfig.EndpointTypes); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	} else {
+		modelConfig.ProtocolMap = sanitized
 	}
 	if len(req.EndpointTypes) > 0 {
 		modelConfig.EndpointTypes = req.EndpointTypes

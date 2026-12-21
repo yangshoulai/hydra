@@ -46,6 +46,13 @@
           <n-button size="small" quaternary @click="handleReset">重置</n-button>
         </div>
         <div class="table-toolbar__actions">
+          <template v-if="checkedRowKeys.length > 0">
+            <n-text depth="3" class="batch-hint">已选 {{ checkedRowKeys.length }} 项</n-text>
+            <n-button size="small" secondary :loading="batching" @click="handleBatch('enable')">启用</n-button>
+            <n-button size="small" secondary :loading="batching" @click="handleBatch('disable')">停用</n-button>
+            <n-button size="small" secondary :loading="batching" @click="openBatchWeight">设置权重</n-button>
+            <n-button size="small" quaternary @click="checkedRowKeys = []">取消选择</n-button>
+          </template>
           <n-button size="small" type="primary" @click="handleCreate">
             <template #icon>
               <n-icon>
@@ -64,8 +71,10 @@
           :locale="tableLocale"
           :pagination="false"
           :single-line="false"
-          :scroll-x="1030"
+          :scroll-x="1100"
           :row-key="(row: Channel) => row.id"
+          :checked-row-keys="checkedRowKeys"
+          @update:checked-row-keys="(keys) => (checkedRowKeys = keys as number[])"
           @update:sorter="handleSorterChange"
         />
 
@@ -89,6 +98,36 @@
       @saved="handleSaved"
     />
 
+    <n-modal v-model:show="showCloneDialog" preset="card" title="克隆渠道" :style="{ width: '420px' }" :mask-closable="true">
+      <n-form label-placement="top" size="medium">
+        <n-form-item label="新渠道名称">
+          <n-input v-model:value="cloneName" maxlength="100" placeholder="新渠道名称" @keyup.enter="confirmClone" />
+        </n-form-item>
+      </n-form>
+      <p class="form-hint">复制基础信息、高级设置与全部模型配置，不复制密钥。新渠道默认停用，补充密钥后再启用。</p>
+      <template #footer>
+        <n-space justify="end">
+          <n-button @click="showCloneDialog = false">取消</n-button>
+          <n-button type="primary" :loading="cloning" @click="confirmClone">克隆</n-button>
+        </n-space>
+      </template>
+    </n-modal>
+
+    <n-modal v-model:show="showWeightDialog" preset="card" title="批量设置权重" :style="{ width: '380px' }" :mask-closable="true">
+      <n-form label-placement="top" size="medium">
+        <n-form-item label="权重">
+          <n-input-number v-model:value="batchWeight" :min="1" :max="1000" style="width: 100%" placeholder="1-1000" />
+        </n-form-item>
+      </n-form>
+      <p class="form-hint">渠道权重仅作为新建模型配置的初始权重，不会修改已有模型配置的权重。</p>
+      <template #footer>
+        <n-space justify="end">
+          <n-button @click="showWeightDialog = false">取消</n-button>
+          <n-button type="primary" :loading="batching" @click="handleBatch('set_weight')">确定</n-button>
+        </n-space>
+      </template>
+    </n-modal>
+
     <ModelManagementDialog
       v-model="showModelManagement"
       :channel-id="selectedChannel?.id || 0"
@@ -99,27 +138,33 @@
 </template>
 
 <script setup lang="ts">
-import { computed, h, onMounted, reactive, ref } from 'vue'
+import { computed, h, onMounted, reactive, ref, type Component } from 'vue'
 import {
   type DataTableColumns,
   NAlert,
   NButton,
   NDataTable,
+  NForm,
+  NFormItem,
   NIcon,
   NInput,
+  NInputNumber,
+  NModal,
   NPagination,
+  NText,
   NSelect,
   NSpace,
   NTag,
   NTooltip,
 } from 'naive-ui'
-import { AddOutline, LayersOutline, PowerOutline, SearchOutline, SettingsOutline, TrashOutline } from '@vicons/ionicons5'
+import { AddOutline, CopyOutline, LayersOutline, PowerOutline, SearchOutline, SettingsOutline, TrashOutline } from '@vicons/ionicons5'
 import type { Channel, ChannelListParams } from '@/types/channel'
 import { channelApi } from '@/services/channelService'
 import ChannelEditorDrawer from '@/components/ChannelEditorDrawer.vue'
 import ModelManagementDialog from '@/components/ModelManagementDialog.vue'
 import { getErrorMessage, toastApiError } from '@/utils/error'
 import { feedback } from '@/services/feedback'
+import { useRouteSearch } from '@/composables/useRouteSearch'
 
 const channels = ref<Channel[]>([])
 const loading = ref(false)
@@ -129,6 +174,14 @@ const showModelManagement = ref(false)
 const editingChannel = ref<Channel | null>(null)
 const selectedChannel = ref<Channel | null>(null)
 const togglingStatusMap = ref<Record<number, boolean>>({})
+const checkedRowKeys = ref<number[]>([])
+const batching = ref(false)
+const showWeightDialog = ref(false)
+const batchWeight = ref<number | null>(100)
+const showCloneDialog = ref(false)
+const cloneSource = ref<Channel | null>(null)
+const cloneName = ref('')
+const cloning = ref(false)
 
 const filters = reactive<ChannelListParams>({
   name: '',
@@ -175,6 +228,7 @@ function getSortOrder(key: string) {
 }
 
 const columns = computed<DataTableColumns<Channel>>(() => [
+  { type: 'selection', width: 44 },
   {
     title: 'ID',
     key: 'id',
@@ -205,7 +259,7 @@ const columns = computed<DataTableColumns<Channel>>(() => [
   {
     title: '状态',
     key: 'status',
-    width: 120,
+    width: 90,
     align: 'center',
     sortable: true,
     sorter: 'default',
@@ -243,14 +297,14 @@ const columns = computed<DataTableColumns<Channel>>(() => [
   {
     title: '更新时间',
     key: 'updated_at',
-    width: 180,
+    width: 170,
     align: 'center',
     render: (row) => new Date(row.updated_at).toLocaleString('zh-CN'),
   },
   {
     title: '操作',
     key: 'actions',
-    width: 180,
+    width: 200,
     fixed: 'right',
     align: 'center',
     render: (row) =>
@@ -267,14 +321,19 @@ const columns = computed<DataTableColumns<Channel>>(() => [
             tooltip: '模型配置',
             ariaLabel: `配置渠道 ${row.name} 的模型`,
             icon: LayersOutline,
-            type: 'info',
             onClick: () => handleModelManagement(row),
+          }),
+          renderActionIcon({
+            tooltip: '克隆',
+            ariaLabel: `克隆渠道 ${row.name}`,
+            icon: CopyOutline,
+            onClick: () => openClone(row),
           }),
           renderActionIcon({
             tooltip: row.status === 'active' ? '禁用' : '启用',
             ariaLabel: `${row.status === 'active' ? '禁用' : '启用'}渠道 ${row.name}`,
             icon: PowerOutline,
-            type: row.status === 'active' ? 'warning' : 'success',
+            type: row.status === 'active' ? 'default' : 'success',
             loading: !!togglingStatusMap.value[row.id],
             onClick: () => handleToggleStatus(row),
           }),
@@ -293,8 +352,8 @@ const columns = computed<DataTableColumns<Channel>>(() => [
 function renderActionIcon(options: {
   tooltip: string
   ariaLabel: string
-  icon: any
-  type?: 'default' | 'primary' | 'info' | 'warning' | 'error' | 'success'
+  icon: Component
+  type?: 'default' | 'primary' | 'error' | 'success'
   loading?: boolean
   onClick: () => void
 }) {
@@ -446,16 +505,100 @@ async function handleDelete(channel: Channel) {
   })
 }
 
+function openClone(channel: Channel) {
+  cloneSource.value = channel
+  cloneName.value = `${channel.name}-副本`
+  showCloneDialog.value = true
+}
+
+async function confirmClone() {
+  const name = cloneName.value.trim()
+  if (!cloneSource.value || !name) {
+    feedback.message?.error('请输入新渠道名称')
+    return
+  }
+  cloning.value = true
+  try {
+    const created = await channelApi.clone(cloneSource.value.id, name)
+    feedback.message?.success(`已克隆为“${created.name}”，请补充密钥后启用`)
+    showCloneDialog.value = false
+    await fetchChannels()
+  } catch (err) {
+    toastApiError(err, '克隆渠道失败')
+  } finally {
+    cloning.value = false
+  }
+}
+
+function openBatchWeight() {
+  batchWeight.value = 100
+  showWeightDialog.value = true
+}
+
+async function handleBatch(action: 'enable' | 'disable' | 'set_weight') {
+  const ids = [...checkedRowKeys.value]
+  if (!ids.length) return
+  if (action === 'set_weight' && !batchWeight.value) {
+    feedback.message?.error('请输入权重')
+    return
+  }
+  const run = async () => {
+    batching.value = true
+    try {
+      await channelApi.batch(ids, action, action === 'set_weight' ? batchWeight.value ?? undefined : undefined)
+      feedback.message?.success(`已更新 ${ids.length} 个渠道`)
+      showWeightDialog.value = false
+      checkedRowKeys.value = []
+      await fetchChannels()
+    } catch (err) {
+      toastApiError(err, '批量操作失败')
+    } finally {
+      batching.value = false
+    }
+  }
+  if (action === 'disable') {
+    feedback.dialog?.warning({
+      title: '批量停用',
+      content: `确定停用选中的 ${ids.length} 个渠道吗？停用后这些渠道不再参与路由。`,
+      positiveText: '停用',
+      negativeText: '取消',
+      onPositiveClick: run,
+    })
+    return
+  }
+  await run()
+}
+
 function handleSaved() {
   fetchChannels()
 }
 
+let routeSearchApplied = false
+useRouteSearch({
+  search: (keyword) => {
+    filters.name = keyword
+    routeSearchApplied = true
+    if (pagination.page !== 1) pagination.page = 1
+    fetchChannels()
+  },
+  open: (id) => {
+    channelApi
+      .get(id)
+      .then((channel) => handleEdit(channel))
+      .catch((err) => toastApiError(err, '打开渠道失败'))
+  },
+})
+
 onMounted(() => {
-  fetchChannels()
+  if (!routeSearchApplied) fetchChannels()
 })
 </script>
 
 <style scoped>
+.batch-hint {
+  font-size: 12px;
+  margin-right: 4px;
+}
 
 :deep(.channel-cell) {
   min-width: 0;

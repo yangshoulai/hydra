@@ -54,7 +54,7 @@
           :locale="tableLocale"
           :pagination="false"
           :single-line="false"
-          :scroll-x="1830"
+          :scroll-x="2080"
           :row-key="(row: Token) => row.id"
           @update:sorter="handleSorterChange"
         />
@@ -77,7 +77,7 @@
       v-model:show="showCreateDialog"
       preset="card"
       title="新建访问令牌"
-      :style="{ width: '560px' }"
+      :style="{ width: '600px' }"
     >
       <n-form :model="formData" :rules="rules" label-placement="top" size="medium">
         <n-form-item label="令牌名称" path="name">
@@ -98,6 +98,8 @@
             <p class="form-hint">不配置时默认不限制模型。</p>
           </div>
         </n-form-item>
+
+        <token-limits-fields v-model="createLimits" />
 
         <n-form-item label="过期策略" path="expireType">
           <n-radio-group v-model:value="expireType" @update:value="handleExpireTypeChange">
@@ -194,11 +196,28 @@
         </n-space>
       </template>
     </n-modal>
+
+    <n-modal
+      v-model:show="showLimitsDialog"
+      preset="card"
+      :title="limitsEditingToken ? `配额限制 · ${limitsEditingToken.name}` : '配额限制'"
+      :style="{ width: '600px' }"
+    >
+      <token-limits-fields v-model="editingLimits" />
+      <template #footer>
+        <n-space justify="end">
+          <n-button @click="showLimitsDialog = false">取消</n-button>
+          <n-button type="primary" :loading="updatingLimits" @click="handleUpdateTokenLimits">保存</n-button>
+        </n-space>
+      </template>
+    </n-modal>
+
+    <token-usage-drawer v-model="showUsageDrawer" :token="usageToken" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, h, onMounted, reactive, ref } from 'vue'
+import { computed, h, onMounted, reactive, ref, type Component } from 'vue'
 import {
   type DataTableColumns,
   NAlert,
@@ -222,15 +241,21 @@ import {
 } from 'naive-ui'
 import {
   AddOutline,
+  BarChartOutline,
   CopyOutline,
+  SpeedometerOutline,
   PencilOutline,
   PowerOutline,
   SearchOutline,
   TrashOutline,
 } from '@vicons/ionicons5'
-import { tokensService, type CreateTokenResponse, type Token, type TokenListParams } from '@/services/tokensService'
+import { tokensService, type CreateTokenResponse, type Token, type TokenLimits, type TokenListParams } from '@/services/tokensService'
+import TokenLimitsFields from '@/components/token/TokenLimitsFields.vue'
+import TokenUsageDrawer from '@/components/token/TokenUsageDrawer.vue'
+import { emptyTokenLimits, pickTokenLimits, summarizeTokenLimits } from '@/utils/tokenLimits'
 import { modelApi } from '@/services/modelService'
 import { toastApiError } from '@/utils/error'
+import { useRouteSearch } from '@/composables/useRouteSearch'
 import { formatCompactNumber, formatUSD } from '@/utils/number'
 
 const dialog = useDialog()
@@ -245,6 +270,13 @@ const updatingModels = ref(false)
 const showCreateDialog = ref(false)
 const showSuccessDialog = ref(false)
 const showModelsDialog = ref(false)
+const showLimitsDialog = ref(false)
+const showUsageDrawer = ref(false)
+const updatingLimits = ref(false)
+const createLimits = ref<TokenLimits>(emptyTokenLimits())
+const editingLimits = ref<TokenLimits>(emptyTokenLimits())
+const limitsEditingToken = ref<Token | null>(null)
+const usageToken = ref<Token | null>(null)
 
 const tokens = ref<Token[]>([])
 const createdToken = ref<CreateTokenResponse | null>(null)
@@ -475,6 +507,13 @@ const columns = computed<DataTableColumns<Token>>(() => [
     render: (row) => formatUSD(row.cost_usd ?? 0),
   },
   {
+    title: '配额',
+    key: 'limits',
+    width: 200,
+    ellipsis: { tooltip: true },
+    render: (row) => summarizeTokenLimits(row),
+  },
+  {
     title: '状态',
     key: 'status',
     width: 120,
@@ -525,7 +564,7 @@ const columns = computed<DataTableColumns<Token>>(() => [
   {
     title: '操作',
     key: 'actions',
-    width: 180,
+    width: 230,
     fixed: 'right',
     align: 'center',
     render: (row) =>
@@ -538,17 +577,27 @@ const columns = computed<DataTableColumns<Token>>(() => [
             onClick: () => handleCopyTokenFromList(row),
           }),
           renderActionIcon({
+            tooltip: '用量',
+            ariaLabel: `查看令牌 ${row.name} 的用量`,
+            icon: BarChartOutline,
+            onClick: () => openUsageDrawer(row),
+          }),
+          renderActionIcon({
             tooltip: '模型权限',
             ariaLabel: `配置令牌 ${row.name} 的模型权限`,
             icon: PencilOutline,
-            type: 'info',
             onClick: () => openTokenModelsDialog(row),
+          }),
+          renderActionIcon({
+            tooltip: '配额限制',
+            ariaLabel: `配置令牌 ${row.name} 的配额限制`,
+            icon: SpeedometerOutline,
+            onClick: () => openLimitsDialog(row),
           }),
           renderActionIcon({
             tooltip: row.status === 'active' ? '禁用' : '启用',
             ariaLabel: `${row.status === 'active' ? '禁用' : '启用'}令牌 ${row.name}`,
             icon: PowerOutline,
-            type: 'warning',
             onClick: () => handleToggleStatus(row),
           }),
           renderActionIcon({
@@ -566,8 +615,8 @@ const columns = computed<DataTableColumns<Token>>(() => [
 function renderActionIcon(options: {
   tooltip: string
   ariaLabel: string
-  icon: any
-  type?: 'default' | 'primary' | 'info' | 'warning' | 'error' | 'success'
+  icon: Component
+  type?: 'default' | 'primary' | 'error' | 'success'
   onClick: () => void
 }) {
   return h(
@@ -681,6 +730,7 @@ async function handleCreate() {
       name: formData.value.name,
       expires_at: expiresAt,
       allowed_models: formData.value.allowed_models,
+      ...createLimits.value,
     })
 
     showCreateDialog.value = false
@@ -688,6 +738,7 @@ async function handleCreate() {
 
     formData.value.name = ''
     formData.value.allowed_models = []
+    createLimits.value = emptyTokenLimits()
     expireType.value = 'never'
     expiresAtValue.value = null
 
@@ -748,6 +799,32 @@ async function handleUpdateTokenModels() {
   }
 }
 
+function openUsageDrawer(token: Token) {
+  usageToken.value = token
+  showUsageDrawer.value = true
+}
+
+function openLimitsDialog(token: Token) {
+  limitsEditingToken.value = token
+  editingLimits.value = pickTokenLimits(token)
+  showLimitsDialog.value = true
+}
+
+async function handleUpdateTokenLimits() {
+  if (!limitsEditingToken.value) return
+  updatingLimits.value = true
+  try {
+    await tokensService.updateTokenLimits(limitsEditingToken.value.id, editingLimits.value)
+    message.success('配额限制已更新')
+    showLimitsDialog.value = false
+    await loadTokens()
+  } catch (err) {
+    toastApiError(err, '更新配额失败')
+  } finally {
+    updatingLimits.value = false
+  }
+}
+
 function handleToggleStatus(token: Token) {
   dialog.warning({
     title: '确认操作',
@@ -784,9 +861,19 @@ function handleDelete(token: Token) {
   })
 }
 
+let routeSearchApplied = false
+useRouteSearch({
+  search: (keyword) => {
+    filters.name = keyword
+    pagination.page = 1
+    routeSearchApplied = true
+    loadTokens()
+  },
+})
+
 onMounted(() => {
   loadModelOptions()
-  loadTokens()
+  if (!routeSearchApplied) loadTokens()
 })
 </script>
 

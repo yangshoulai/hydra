@@ -1,6 +1,42 @@
 import { apiClient } from './api'
+import type { RequestLog } from './requestLogService'
 
-export interface Token {
+export type BudgetPeriod = 'total' | 'monthly' | 'daily'
+
+/** 令牌配额；0 / null 表示不限制 */
+export interface TokenLimits {
+  budget_usd: number | null
+  budget_period: BudgetPeriod
+  rpm_limit: number
+  tpm_limit: number
+  max_concurrency: number
+}
+
+export interface TokenQuotaSnapshot {
+  requests_last_minute: number
+  tokens_last_minute: number
+  in_flight: number
+  period_spent_usd: number | null
+}
+
+export interface TokenUsageBucket {
+  requests: number
+  failed: number
+  input_tokens: number
+  output_tokens: number
+  cost_usd: number
+}
+
+export interface TokenUsageReport {
+  daily: Array<TokenUsageBucket & { date: string }>
+  by_model: Array<TokenUsageBucket & { model: string }>
+  recent_errors: RequestLog[]
+  limits: TokenLimits
+  quota: TokenQuotaSnapshot
+  period_spent_usd: number | null
+}
+
+export interface Token extends Partial<TokenLimits> {
   id: number
   name: string
   token: string
@@ -15,7 +51,7 @@ export interface Token {
   allowed_models: string[]
 }
 
-export interface CreateTokenRequest {
+export interface CreateTokenRequest extends Partial<TokenLimits> {
   name: string
   expires_at?: string
   allowed_models?: string[]
@@ -70,6 +106,16 @@ class TokensService {
     await apiClient.patch(`/admin/api/tokens/${id}/models`, {
       allowed_models: allowedModels,
     })
+  }
+
+  async updateTokenLimits(id: number, limits: TokenLimits): Promise<TokenLimits> {
+    const response = await apiClient.patch<{ data: TokenLimits }>(`/admin/api/tokens/${id}/limits`, limits)
+    return response.data.data
+  }
+
+  async getUsage(id: number, days = 7): Promise<TokenUsageReport> {
+    const response = await apiClient.get<{ data: TokenUsageReport }>(`/admin/api/tokens/${id}/usage`, { params: { days } })
+    return response.data.data
   }
 }
 

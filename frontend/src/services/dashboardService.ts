@@ -178,6 +178,33 @@ export interface ModelUsageTrend {
  coverage_start:string|null
  generated_at:string
 }
+export interface CircuitEvent {
+  id: number
+  created_at: string
+  kind: 'key' | 'model'
+  target_id: number
+  channel_id: number
+  channel_name: string
+  model: string
+  channel_model: string
+  event: 'cooling' | 'inactive' | 'recovered' | 'rate_limited' | 'manual_clear'
+  failure_count: number
+  reason: string
+  trace_id: string
+  until: string | null
+}
+
+export interface CircuitEventListParams {
+  page?: number
+  page_size?: number
+  kind?: CircuitEvent['kind']
+  target_id?: number
+  channel_id?: number
+  event?: CircuitEvent['event']
+  started_at?: string
+  end_at?: string
+}
+
 class DashboardService {
  async getUsageTrend(days=7,timezone='Asia/Shanghai'):Promise<ModelUsageTrend> {
   const response=await apiClient.get('/admin/api/dashboard/usage-trend',{params:{days,timezone}})
@@ -211,6 +238,11 @@ class DashboardService {
   async getCircuitStatus(): Promise<CircuitSnapshot[]> {
     const response = await apiClient.get('/admin/api/dashboard/circuits')
     return response.data.data || []
+  }
+
+  async listCircuitEvents(params: CircuitEventListParams): Promise<{ data: CircuitEvent[]; total: number }> {
+    const response = await apiClient.get('/admin/api/circuit-events', { params })
+    return { data: response.data.data || [], total: response.data.total || 0 }
   }
 
   async clearCircuit(kind: CircuitSnapshot['kind'], id: number): Promise<void> {

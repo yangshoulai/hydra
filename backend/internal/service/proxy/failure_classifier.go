@@ -85,6 +85,12 @@ func (fc *FailureClassifier) ClassifyHTTPErrorWithBody(statusCode int, body []by
 		return FailureTypeSoft, FailureScopeNone, "代理客户端故障（" + strconv.Itoa(statusCode) + "）"
 	}
 
+	// 413 请求体过大、422 参数校验失败：同样是请求内容本身的问题，
+	// 不熔断任何路由单元；仍允许换渠道重试（不同上游的限制可能不同）。
+	if statusCode == http.StatusRequestEntityTooLarge || statusCode == http.StatusUnprocessableEntity {
+		return FailureTypeSoft, FailureScopeNone, "请求内容不被上游接受（" + strconv.Itoa(statusCode) + "）"
+	}
+
 	// 4xx 客户端错误(除了上述的)
 	// 对于渠道代理来说，4xx 应该触发重试
 	// 熔断相关的模型

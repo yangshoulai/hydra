@@ -45,8 +45,22 @@ func (rb *RequestBuilder) BuildProxyRequest(
 
 	modifiedBody := originalBody
 
-	// 构建上游 URL
+	// 协议转换：请求体转换为上游协议，并改用上游端点的路径与鉴权方式
 	requestPath := strings.TrimLeft(c.Request.URL.Path, "/")
+	converter, converting := routeResult.converterFor(ep.GetType())
+	if converting {
+		upstreamEp, err := endpoint.Get(converter.UpstreamType())
+		if err != nil {
+			return nil, originalBody, err
+		}
+		converted, err := converter.ConvertRequest(originalBody)
+		if err != nil {
+			return nil, originalBody, err
+		}
+		modifiedBody = converted
+		ep = upstreamEp
+		requestPath = strings.TrimLeft(upstreamEp.GetPath(), "/")
+	}
 	upstreamURL := strings.TrimRight(routeResult.Channel.BaseURL, "/") + "/" + requestPath
 	if c.Request.URL.RawQuery != "" {
 		upstreamURL += "?" + c.Request.URL.RawQuery
@@ -68,11 +82,23 @@ func (rb *RequestBuilder) BuildProxyRequest(
 		}
 	}
 	rb.copyHeaders(c.Request, req, defaults)
+	if converting {
+		// 客户端协议专属的头不能带给另一种协议的上游
+		for key := range req.Header {
+			if lower := strings.ToLower(key); strings.HasPrefix(lower, "anthropic-") || strings.HasPrefix(lower, "openai-") {
+				req.Header.Del(key)
+			}
+		}
+		req.Header.Set("Content-Type", "application/json")
+	}
 
 	// 使用端点的配置方法设置请求头和请求体
 	updatedBody, err := ep.ConfigureRequest(req, routeResult.Key.ChannelKeyValue, routeResult.ChannelModel, modifiedBody)
 	if err != nil {
 		return nil, originalBody, err
+	}
+	if rewritten, changed := applyBodyRules(updatedBody, req.Header.Get("Content-Type"), ep.GetType(), routeResult.Channel.BodyRules); changed {
+		updatedBody = rewritten
 	}
 	if updatedBody != nil {
 		modifiedBody = updatedBody

@@ -396,7 +396,7 @@
           <div class="setting-row">
             <div class="setting-row__info">
               <div class="setting-row__label">通知渠道</div>
-              <div class="setting-row__desc">当前仅支持 Telegram，后续渠道会沿用同一套通知点配置。</div>
+              <div class="setting-row__desc">支持 Telegram 与 Webhook（通用 JSON、飞书、企业微信、钉钉），所有渠道共用同一套通知点配置。</div>
             </div>
             <div class="setting-row__control setting-row__control--wide">
               <div class="notification-channel-row">
@@ -406,9 +406,9 @@
                   placeholder="选择通知渠道"
                   style="width: 160px"
                 />
-                <n-button @click="openTelegramConfig">配置 Telegram</n-button>
-                <n-tag :type="telegramConfigured ? 'success' : 'warning'" :bordered="false" size="small">
-                  {{ telegramConfigured ? '已配置' : '未配置' }}
+                <n-button @click="showChannelConfigModal = true">配置 {{ formData.notification_channel === 'webhook' ? 'Webhook' : 'Telegram' }}</n-button>
+                <n-tag :type="channelConfigured ? 'success' : 'default'" :bordered="false" size="small">
+                  {{ channelConfigured ? '已配置' : '未配置' }}
                 </n-tag>
               </div>
             </div>
@@ -428,6 +428,38 @@
                   </label>
                 </div>
               </n-checkbox-group>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel-card">
+        <header class="panel-card__header">
+          <h3 class="panel-card__title">监控指标</h3>
+        </header>
+        <div class="panel-card__body panel-card__body--flush">
+          <div class="setting-row">
+            <div class="setting-row__info">
+              <div class="setting-row__label">Prometheus 指标</div>
+              <div class="setting-row__desc">开启后在服务端口暴露 /metrics（请求数、延迟分布、Token、费用、熔断与写入队列），关闭时返回 404。</div>
+            </div>
+            <div class="setting-row__control">
+              <n-switch v-model:value="formData.metrics_enabled" />
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-row__info">
+              <div class="setting-row__label">指标访问令牌</div>
+              <div class="setting-row__desc">填写后抓取时需携带 Authorization: Bearer &lt;令牌&gt;；留空则不校验，仅建议在内网使用。</div>
+            </div>
+            <div class="setting-row__control setting-row__control--wide">
+              <n-input
+                v-model:value="formData.metrics_token"
+                type="password"
+                show-password-on="click"
+                :disabled="!formData.metrics_enabled"
+                placeholder="留空则不校验"
+              />
             </div>
           </div>
         </div>
@@ -563,30 +595,12 @@
       </section>
     </template>
 
-    <n-modal v-model:show="showTelegramConfigModal" preset="dialog" title="Telegram 渠道配置" :mask-closable="true" style="width: 520px">
-      <n-space vertical :size="12">
-        <div>
-          <n-input
-            v-model:value="telegramDraft.bot_token"
-            type="password"
-            show-password-on="click"
-            placeholder="Bot Token，例如：123456789:AAHxxxx"
-          />
-          <div class="form-hint">在 Telegram 中通过 BotFather 创建 Bot 后获取。</div>
-        </div>
-        <div>
-          <n-input v-model:value="telegramDraft.chat_id" placeholder="Chat ID，例如：123456789 或 -1001234567890" />
-          <div class="form-hint">可填写个人、群组或频道的 Chat ID；确保 Bot 已加入目标会话。</div>
-        </div>
-      </n-space>
-      <template #action>
-        <n-space>
-          <n-button @click="showTelegramConfigModal = false">取消</n-button>
-          <n-button :loading="isTestingTelegram" @click="handleTestTelegram">发送测试</n-button>
-          <n-button type="primary" @click="confirmTelegramConfig">保存到草稿</n-button>
-        </n-space>
-      </template>
-    </n-modal>
+    <NotificationChannelModal
+      v-model:show="showChannelConfigModal"
+      :channel="formData.notification_channel"
+      :value="channelConfig"
+      @confirm="applyChannelConfig"
+    />
 
     <n-modal v-model:show="showDebugModeConfirm" preset="dialog" title="开启调用日志记录">
       <n-space vertical :size="6">
@@ -651,6 +665,11 @@ import {
 } from 'naive-ui'
 import { settingsService } from '@/services/settingsService'
 import SystemTools from '@/components/SystemTools.vue'
+import NotificationChannelModal, {
+  type NotificationChannel,
+  type NotificationChannelConfig,
+  type WebhookFormat,
+} from '@/components/settings/NotificationChannelModal.vue'
 import { DEFAULT_MODEL_TEST_CLIENT_HEADER_PROFILES_JSON, parseModelTestClientHeaderProfiles, type ModelTestClientHeaderProfile } from '@/utils/modelTestClientHeaders'
 
 const dialog = useDialog()
@@ -783,10 +802,15 @@ interface SettingsData {
   model_test_user_agent: string
   model_test_client_header_profiles: string
   notification_enabled: boolean
-  notification_channel: 'telegram'
+  notification_channel: NotificationChannel
   notification_events: string[]
   notification_telegram_bot_token: string
   notification_telegram_chat_id: string
+  notification_webhook_url: string
+  notification_webhook_format: WebhookFormat
+  notification_webhook_secret: string
+  metrics_enabled: boolean
+  metrics_token: string
 }
 
 const DEFAULT_MODEL_TEST_USER_AGENT =
@@ -798,13 +822,8 @@ const loadError = ref('')
 const debugModeEnabled = ref(false)
 const showDebugModeConfirm = ref(false)
 const showNonStreamKeepaliveConfirm = ref(false)
-const showTelegramConfigModal = ref(false)
+const showChannelConfigModal = ref(false)
 const isConfirming = ref(false)
-const isTestingTelegram = ref(false)
-const telegramDraft = ref({
-  bot_token: '',
-  chat_id: '',
-})
 
 const formData = ref<SettingsData>({
   proxy_session_affinity_enabled: false,
@@ -844,16 +863,38 @@ const formData = ref<SettingsData>({
   notification_events: [],
   notification_telegram_bot_token: '',
   notification_telegram_chat_id: '',
+  notification_webhook_url: '',
+  notification_webhook_format: 'generic',
+  notification_webhook_secret: '',
+  metrics_enabled: false,
+  metrics_token: '',
 })
 
 const telegramConfigured = computed(
   () => formData.value.notification_telegram_bot_token.trim().length > 0 && formData.value.notification_telegram_chat_id.trim().length > 0,
 )
+const webhookConfigured = computed(() => /^https?:\/\//i.test(formData.value.notification_webhook_url.trim()))
+const channelConfigured = computed(() =>
+  formData.value.notification_channel === 'webhook' ? webhookConfigured.value : telegramConfigured.value,
+)
+const channelConfig = computed<NotificationChannelConfig>(() => ({
+  telegram_bot_token: formData.value.notification_telegram_bot_token,
+  telegram_chat_id: formData.value.notification_telegram_chat_id,
+  webhook_url: formData.value.notification_webhook_url,
+  webhook_format: formData.value.notification_webhook_format,
+  webhook_secret: formData.value.notification_webhook_secret,
+}))
+function applyChannelConfig(value: NotificationChannelConfig) {
+  formData.value.notification_telegram_bot_token = value.telegram_bot_token
+  formData.value.notification_telegram_chat_id = value.telegram_chat_id
+  formData.value.notification_webhook_url = value.webhook_url
+  formData.value.notification_webhook_format = value.webhook_format
+  formData.value.notification_webhook_secret = value.webhook_secret
+}
 const notificationReady = computed(
   () =>
     formData.value.notification_enabled &&
-    formData.value.notification_channel === 'telegram' &&
-    telegramConfigured.value &&
+    channelConfigured.value &&
     formData.value.notification_events.length > 0,
 )
 const notificationStatusType = computed(() => {
@@ -875,7 +916,10 @@ const logFormatOptions = [
   { label: 'JSON（日志平台采集）', value: 'json' },
 ]
 
-const notificationChannelOptions = [{ label: 'Telegram', value: 'telegram' }]
+const notificationChannelOptions = [
+  { label: 'Telegram', value: 'telegram' },
+  { label: 'Webhook', value: 'webhook' },
+]
 
 const notificationEventOptions = [
   {
@@ -892,6 +936,36 @@ const notificationEventOptions = [
     label: '管理员修改密码',
     value: 'admin_password_change',
     description: '当前管理员密码修改成功后通知，用于安全审计。',
+  },
+  {
+    label: '模型无可用路由',
+    value: 'route_unavailable',
+    description: '客户端请求的模型没有任何可用渠道时通知，同一模型与端点 10 分钟内只通知一次。',
+  },
+  {
+    label: '令牌预算告警',
+    value: 'token_budget',
+    description: '访问令牌的周期费用达到预算 80% 与 100% 时各通知一次。',
+  },
+  {
+    label: '密钥余额不足',
+    value: 'key_balance_low',
+    description: '开启余额查询的渠道中，密钥余额低于告警阈值时通知。',
+  },
+  {
+    label: '日志写入丢弃',
+    value: 'recorder_dropped',
+    description: '异步写入队列已满导致请求日志或用量记录被丢弃时通知（每分钟检查）。',
+  },
+  {
+    label: '模型库同步失败',
+    value: 'model_catalog_sync_failed',
+    description: '定时或手动同步 models.dev 模型库失败时通知。',
+  },
+  {
+    label: '每日用量摘要',
+    value: 'daily_summary',
+    description: '每天 09:03 发送前一天的请求量、成功率、Token 与估算费用。',
   },
 ]
 
@@ -912,7 +986,7 @@ const savedPayload = ref<Record<string,string>>({})
 const pendingPatch = ref<Record<string,string>>({})
 const showSavePreview = ref(false)
 const drawerWidth = window.innerWidth
-const settingLabels: Record<string,string> = {"proxy_session_affinity_enabled": "会话粘滞", "proxy_session_affinity_ttl": "会话空闲有效期（秒）", "security_jwt_secret": "管理员登录签名密钥", "server_port": "服务端口", "server_read_timeout": "服务读取超时（秒）", "server_write_timeout": "服务写入超时（秒）", "circuit_breaker_failure_threshold": "熔断失败阈值", "circuit_breaker_cooling_duration": "熔断冷却时长（秒）", "proxy_network_url": "网络代理地址", "proxy_request_timeout": "单次调用超时（秒）", "proxy_total_timeout": "请求总时长（秒）", "proxy_upstream_header_timeout": "上游响应头超时（秒）", "proxy_stream_idle_timeout": "流式空闲超时（秒）", "proxy_keepalive_interval": "流式保活间隔（秒）", "proxy_non_stream_keepalive_enabled": "非流式保活", "proxy_non_stream_keepalive_first_delay": "非流式首次保活等待（秒）", "proxy_non_stream_keepalive_interval": "非流式保活间隔（秒）", "proxy_max_retry": "最大重试次数", "proxy_load_balance_strategy": "分配策略", "proxy_max_body_bytes": "请求体大小限制", "proxy_max_response_bytes": "响应体大小限制", "proxy_rate_limit_enabled": "请求限流", "proxy_rate_limit_global_rps": "全局每秒请求数", "proxy_rate_limit_global_burst": "全局突发请求数", "proxy_rate_limit_token_rps": "单令牌每秒请求数", "proxy_rate_limit_token_burst": "单令牌突发请求数", "log_retention_days": "请求日志保留天数", "log_format": "运行日志格式", "log_debug_enabled": "记录调用日志", "model_test_prompt": "默认测试提示词", "model_test_user_agent": "测试客户端标识", "model_test_client_header_profiles": "客户端请求头档案", "notification_enabled": "通知开关", "notification_channel": "通知渠道", "notification_events": "通知事件", "notification_telegram_bot_token": "Telegram Bot Token", "notification_telegram_chat_id": "Telegram Chat ID"}
+const settingLabels: Record<string,string> = {"proxy_session_affinity_enabled": "会话粘滞", "proxy_session_affinity_ttl": "会话空闲有效期（秒）", "security_jwt_secret": "管理员登录签名密钥", "server_port": "服务端口", "server_read_timeout": "服务读取超时（秒）", "server_write_timeout": "服务写入超时（秒）", "circuit_breaker_failure_threshold": "熔断失败阈值", "circuit_breaker_cooling_duration": "熔断冷却时长（秒）", "proxy_network_url": "网络代理地址", "proxy_request_timeout": "单次调用超时（秒）", "proxy_total_timeout": "请求总时长（秒）", "proxy_upstream_header_timeout": "上游响应头超时（秒）", "proxy_stream_idle_timeout": "流式空闲超时（秒）", "proxy_keepalive_interval": "流式保活间隔（秒）", "proxy_non_stream_keepalive_enabled": "非流式保活", "proxy_non_stream_keepalive_first_delay": "非流式首次保活等待（秒）", "proxy_non_stream_keepalive_interval": "非流式保活间隔（秒）", "proxy_max_retry": "最大重试次数", "proxy_load_balance_strategy": "分配策略", "proxy_max_body_bytes": "请求体大小限制", "proxy_max_response_bytes": "响应体大小限制", "proxy_rate_limit_enabled": "请求限流", "proxy_rate_limit_global_rps": "全局每秒请求数", "proxy_rate_limit_global_burst": "全局突发请求数", "proxy_rate_limit_token_rps": "单令牌每秒请求数", "proxy_rate_limit_token_burst": "单令牌突发请求数", "log_retention_days": "请求日志保留天数", "log_format": "运行日志格式", "log_debug_enabled": "记录调用日志", "model_test_prompt": "默认测试提示词", "model_test_user_agent": "测试客户端标识", "model_test_client_header_profiles": "客户端请求头档案", "notification_enabled": "通知开关", "notification_channel": "通知渠道", "notification_events": "通知事件", "notification_telegram_bot_token": "Telegram Bot Token", "notification_telegram_chat_id": "Telegram Chat ID", "notification_webhook_url": "Webhook 地址", "notification_webhook_format": "Webhook 格式", "notification_webhook_secret": "Webhook 签名密钥", "metrics_enabled": "Prometheus 指标", "metrics_token": "指标访问令牌"}
 const application = ref<{state:string;error?:string;listen_address?:string}>({state:'applied'})
 let applicationTimer: ReturnType<typeof setTimeout> | undefined
 const applicationText = computed(() => ({applied:'已生效',pending_restart:'已保存，等待重启',failed:'配置应用失败'}[application.value.state] || application.value.state))
@@ -954,6 +1028,11 @@ function buildSettings(serializedHeaderProfiles: string): Record<string,string> 
         notification_events: JSON.stringify(formData.value.notification_events),
         notification_telegram_bot_token: formData.value.notification_telegram_bot_token.trim(),
         notification_telegram_chat_id: formData.value.notification_telegram_chat_id.trim(),
+        notification_webhook_url: formData.value.notification_webhook_url.trim(),
+        notification_webhook_format: formData.value.notification_webhook_format,
+        notification_webhook_secret: formData.value.notification_webhook_secret.trim(),
+        metrics_enabled: formData.value.metrics_enabled.toString(),
+        metrics_token: formData.value.metrics_token.trim(),
       } }
 function displaySetting(key:string,value:string) {
   if (/secret|token|profiles|network_url/.test(key)) return value ? '已配置（内容隐藏）' : '未配置'
@@ -1096,7 +1175,7 @@ const loadSettings = async () => {
       formData.value.notification_enabled = settings.notification_enabled === 'true'
     }
     if (settings.notification_channel !== undefined) {
-      formData.value.notification_channel = settings.notification_channel === 'telegram' ? 'telegram' : 'telegram'
+      formData.value.notification_channel = settings.notification_channel === 'webhook' ? 'webhook' : 'telegram'
     }
     if (settings.notification_events !== undefined) {
       formData.value.notification_events = parseNotificationEvents(settings.notification_events)
@@ -1107,6 +1186,13 @@ const loadSettings = async () => {
     if (settings.notification_telegram_chat_id !== undefined) {
       formData.value.notification_telegram_chat_id = settings.notification_telegram_chat_id || ''
     }
+    formData.value.notification_webhook_url = settings.notification_webhook_url || ''
+    formData.value.notification_webhook_format = (['generic', 'feishu', 'wecom', 'dingtalk'].includes(settings.notification_webhook_format || '')
+      ? settings.notification_webhook_format
+      : 'generic') as WebhookFormat
+    formData.value.notification_webhook_secret = settings.notification_webhook_secret || ''
+    formData.value.metrics_enabled = settings.metrics_enabled === 'true'
+    formData.value.metrics_token = settings.metrics_token || ''
 
     savedPayload.value = buildSettings(serializeHeaderProfiles() || '[]')
     void refreshApplication()
@@ -1191,44 +1277,6 @@ const generateJWTSecret = () => {
     .replace(/=+$/g, '')
 }
 
-const openTelegramConfig = () => {
-  telegramDraft.value = {
-    bot_token: formData.value.notification_telegram_bot_token,
-    chat_id: formData.value.notification_telegram_chat_id,
-  }
-  showTelegramConfigModal.value = true
-}
-
-const confirmTelegramConfig = () => {
-  formData.value.notification_telegram_bot_token = telegramDraft.value.bot_token.trim()
-  formData.value.notification_telegram_chat_id = telegramDraft.value.chat_id.trim()
-  showTelegramConfigModal.value = false
-}
-
-const handleTestTelegram = async () => {
-  const botToken = telegramDraft.value.bot_token.trim()
-  const chatID = telegramDraft.value.chat_id.trim()
-  if (!botToken || !chatID) {
-    message.error('请先填写 Telegram Bot Token 和 Chat ID')
-    return
-  }
-
-  isTestingTelegram.value = true
-  try {
-    await settingsService.testNotification({
-      channel: 'telegram',
-      telegram_bot_token: botToken,
-      telegram_chat_id: chatID,
-    })
-    message.success('测试通知已发送')
-  } catch (error: any) {
-    const reason = error?.response?.data?.message || '测试通知发送失败'
-    message.error(reason)
-  } finally {
-    isTestingTelegram.value = false
-  }
-}
-
 const handleSave = async () => {
   if (formData.value.security_jwt_secret.trim().length < 32) {
     message.error('JWT 签名密钥至少需要 32 个字符')
@@ -1241,8 +1289,8 @@ const handleSave = async () => {
   const serializedHeaderProfiles = serializeHeaderProfiles()
   if (serializedHeaderProfiles === null) return
   if (formData.value.notification_enabled) {
-    if (!telegramConfigured.value) {
-      message.error('开启通知前请先完成 Telegram Bot Token 和 Chat ID 配置')
+    if (!channelConfigured.value) {
+      message.error(formData.value.notification_channel === 'webhook' ? '开启通知前请先配置 Webhook 地址' : '开启通知前请先完成 Telegram Bot Token 和 Chat ID 配置')
       return
     }
     if (formData.value.notification_events.length === 0) {

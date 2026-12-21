@@ -62,3 +62,30 @@ func TestModelConfigBreakerReleaseUnusedProbe(t *testing.T) {
 		t.Fatal("released unused probe should make the cooled breaker probe-eligible again")
 	}
 }
+
+func TestKeyBreakerBlockUntil(t *testing.T) {
+	kb := &ChannelKeyBreaker{keyID: 1, state: KeyStateActive, failureThreshold: 3, coolingDuration: time.Minute}
+	if !kb.IsAvailable() {
+		t.Fatal("fresh key should be available")
+	}
+	if !kb.BlockUntil(time.Now().Add(time.Hour)) {
+		t.Fatal("first block should apply")
+	}
+	if kb.BlockUntil(time.Now().Add(time.Minute)) {
+		t.Fatal("shorter block must not shrink existing block")
+	}
+	if kb.IsAvailable() {
+		t.Fatal("blocked key should be unavailable")
+	}
+	if ok, _ := kb.TryAcquireProbe(); ok {
+		t.Fatal("blocked key should not be routable")
+	}
+	kb.RecordSuccess()
+	if !kb.IsAvailable() {
+		t.Fatal("success should clear block")
+	}
+	kb.BlockUntil(time.Now().Add(-time.Second))
+	if !kb.IsAvailable() {
+		t.Fatal("expired block should not affect availability")
+	}
+}

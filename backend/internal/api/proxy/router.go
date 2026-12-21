@@ -39,6 +39,7 @@ func RegisterRoutes(
 		v1.Use(middleware.Auth(repos.AccessTokenRepo, logger)) // 访问令牌认证
 		v1.Use(proxySvc.RequestLogMiddleware())
 		v1.Use(rateLimiter.Handle())
+		v1.Use(middleware.QuotaGuard(services.QuotaManager))
 
 		// 从显式端点列表注册路由
 		for _, ep := range endpoint.DefaultEndpoints() {

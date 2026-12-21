@@ -37,6 +37,9 @@ type Event struct {
 	Title     string
 	Fields    []Field
 	CreatedAt time.Time
+	// DedupKey 非空时在 DedupWindow 内只发送一次相同 key 的事件（熔断事件有独立的合并逻辑）。
+	DedupKey    string
+	DedupWindow time.Duration
 }
 
 type telegramConfig struct {
@@ -49,6 +52,7 @@ type runtimeConfig struct {
 	Channel  string
 	Events   map[string]bool
 	Telegram telegramConfig
+	Webhook  webhookConfig
 }
 
 // Service 统一封装系统通知能力。
@@ -110,18 +114,26 @@ func (s *Service) Notify(ctx context.Context, event Event) error {
 	if !send {
 		return nil
 	}
+	if key == "" {
+		if key, send = s.acceptDedupEvent(event); !send {
+			return nil
+		}
+	}
+	var err error
 	switch cfg.Channel {
 	case models.NotificationChannelTelegram:
-		err := s.sendTelegram(ctx, cfg.Telegram, formatMessage(event))
-		if err != nil && key != "" {
-			s.dedupMu.Lock()
-			delete(s.dedup, key)
-			s.dedupMu.Unlock()
-		}
-		return err
+		err = s.sendTelegram(ctx, cfg.Telegram, formatMessage(event))
+	case models.NotificationChannelWebhook:
+		err = s.sendWebhook(ctx, cfg.Webhook, event)
 	default:
 		return nil
 	}
+	if err != nil && key != "" {
+		s.dedupMu.Lock()
+		delete(s.dedup, key)
+		s.dedupMu.Unlock()
+	}
+	return err
 }
 
 // TestTelegram 使用用户输入的临时配置发送测试消息，不依赖已保存设置。
@@ -175,6 +187,11 @@ func (s *Service) loadConfig(ctx context.Context) runtimeConfig {
 			BotToken: strings.TrimSpace(s.settingService.GetString(ctx, models.SettingNotificationTelegramBotToken, "")),
 			ChatID:   strings.TrimSpace(s.settingService.GetString(ctx, models.SettingNotificationTelegramChatID, "")),
 		},
+		Webhook: webhookConfig{
+			URL:    strings.TrimSpace(s.settingService.GetString(ctx, models.SettingNotificationWebhookURL, "")),
+			Format: strings.TrimSpace(s.settingService.GetString(ctx, models.SettingNotificationWebhookFormat, models.WebhookFormatGeneric)),
+			Secret: strings.TrimSpace(s.settingService.GetString(ctx, models.SettingNotificationWebhookSecret, "")),
+		},
 	}
 }
 
@@ -188,9 +205,19 @@ func (cfg runtimeConfig) shouldSend(eventType string) bool {
 	switch cfg.Channel {
 	case models.NotificationChannelTelegram:
 		return cfg.Telegram.ready()
+	case models.NotificationChannelWebhook:
+		return cfg.Webhook.ready()
 	default:
 		return false
 	}
+}
+
+// Enabled 判断某类事件当前是否会被发送，供调用方在构造昂贵消息前短路。
+func (s *Service) Enabled(ctx context.Context, eventType string) bool {
+	if s == nil {
+		return false
+	}
+	return s.loadConfig(s.settingService.Snapshot(ctx)).shouldSend(eventType)
 }
 
 func (cfg telegramConfig) ready() bool {
@@ -304,6 +331,18 @@ func notificationEventLabel(eventType string) string {
 		return "管理员登录"
 	case models.NotificationEventAdminPasswordChange:
 		return "管理员修改密码"
+	case models.NotificationEventRouteUnavailable:
+		return "模型无可用路由"
+	case models.NotificationEventTokenBudget:
+		return "令牌预算告警"
+	case models.NotificationEventRecorderDropped:
+		return "日志写入队列丢弃"
+	case models.NotificationEventCatalogSyncFailed:
+		return "模型库同步失败"
+	case models.NotificationEventKeyBalanceLow:
+		return "渠道密钥余额不足"
+	case models.NotificationEventDailySummary:
+		return "每日用量摘要"
 	default:
 		return eventType
 	}
@@ -418,5 +457,30 @@ func (s *Service) acceptCircuitEvent(event *Event) (string, bool) {
 		}
 	}
 	s.dedup[key] = dedupEvent{touched: now, recovery: recovery}
+	return key, true
+}
+
+// acceptDedupEvent 对设置了 DedupKey 的普通事件做时间窗口去重。
+func (s *Service) acceptDedupEvent(event Event) (string, bool) {
+	if event.DedupKey == "" {
+		return "", true
+	}
+	window := event.DedupWindow
+	if window <= 0 {
+		window = 10 * time.Minute
+	}
+	key := event.Type + "|" + event.DedupKey
+	s.dedupMu.Lock()
+	defer s.dedupMu.Unlock()
+	if s.dedup == nil {
+		s.dedup = make(map[string]dedupEvent)
+	}
+	now := time.Now()
+	if old, ok := s.dedup[key]; ok && now.Sub(old.touched) < window {
+		old.suppressed++
+		s.dedup[key] = old
+		return key, false
+	}
+	s.dedup[key] = dedupEvent{touched: now}
 	return key, true
 }

@@ -104,18 +104,25 @@ func (k KeyGroups) Value() (driver.Value, error) {
 
 // ChannelModelConfig 渠道模型配置
 type ChannelModelConfig struct {
-	ID            uint          `gorm:"primarykey" json:"id"`
-	CreatedAt     time.Time     `json:"created_at"`
-	UpdatedAt     time.Time     `json:"updated_at"`
-	ChannelID     uint          `gorm:"not null;uniqueIndex:idx_channel_model_configs_channel_model" json:"channel_id"`
-	Model         string        `gorm:"type:varchar(100);not null;index:idx_channel_model_configs_model" json:"model"`
-	ChannelModel  string        `gorm:"type:varchar(100);not null;uniqueIndex:idx_channel_model_configs_channel_model" json:"channel_model"`
-	Weight        int           `gorm:"not null;default:100;index:idx_channel_model_configs_weight" json:"weight"` // 越大权重越高
-	Status        string        `gorm:"type:varchar(20);not null;default:'active'" json:"status"`                  // active, inactive
+	ID           uint      `gorm:"primarykey" json:"id"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
+	ChannelID    uint      `gorm:"not null;uniqueIndex:idx_channel_model_configs_channel_model" json:"channel_id"`
+	Model        string    `gorm:"type:varchar(100);not null;index:idx_channel_model_configs_model" json:"model"`
+	ChannelModel string    `gorm:"type:varchar(100);not null;uniqueIndex:idx_channel_model_configs_channel_model" json:"channel_model"`
+	Weight       int       `gorm:"not null;default:100;index:idx_channel_model_configs_weight" json:"weight"` // 越大权重越高
+	// Priority 路由优先级（越大越优先）。同一模型只在当前可用的最高优先级层内按权重分配，
+	// 整层不可用（停用/熔断/限流/本次请求已失败）时才降级到下一层。
+	Priority      int           `gorm:"not null;default:0" json:"priority"`
+	Status        string        `gorm:"type:varchar(20);not null;default:'active'" json:"status"` // active, inactive
 	EndpointTypes EndpointTypes `gorm:"type:text;default:'[\"OpenAIChatCompletions\"]'" json:"endpoint_types"`
 	KeyGroups     KeyGroups     `gorm:"type:text;default:'[\"Default\"]'" json:"key_groups"`
-	TestPrompt    string        `gorm:"type:text" json:"test_prompt"`
-	Remark        string        `gorm:"type:varchar(200)" json:"remark"`
+	// ProtocolMap 协议转换：客户端端点类型 → 上游实际协议。
+	// 例如 {"AnthropicMessages":"OpenAIChatCompletions"} 表示上游只提供 Chat 接口，
+	// 由网关把 Messages 请求/响应双向转换。未配置的端点按同协议透传。
+	ProtocolMap map[string]string `gorm:"serializer:json;type:text" json:"protocol_map,omitempty"`
+	TestPrompt  string            `gorm:"type:text" json:"test_prompt"`
+	Remark      string            `gorm:"type:varchar(200)" json:"remark"`
 
 	// Token 统计
 	PromptTokens     int64 `gorm:"not null;default:0" json:"prompt_tokens"`

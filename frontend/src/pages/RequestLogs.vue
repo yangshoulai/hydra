@@ -59,6 +59,56 @@
             :loading="loadingChannels"
             @update:value="handleSearch"
           />
+          <n-select
+            v-model:value="filters.failureType"
+            class="table-filter-select log-filter"
+            size="small"
+            clearable
+            placeholder="失败类型"
+            :options="failureTypeOptions"
+            @update:value="handleSearch"
+          />
+          <n-select
+            v-model:value="filters.failureScope"
+            class="table-filter-select log-filter"
+            size="small"
+            clearable
+            placeholder="失败范围"
+            :options="failureScopeOptions"
+            @update:value="handleSearch"
+          />
+          <n-input-number
+            v-model:value="filters.statusCode"
+            class="log-number-filter"
+            size="small"
+            clearable
+            :show-button="false"
+            :min="100"
+            :max="599"
+            :precision="0"
+            placeholder="状态码"
+            @keyup.enter="handleSearch"
+            @blur="handleSearch"
+          />
+          <n-input-number
+            v-model:value="filters.minFirstMS"
+            class="log-number-filter"
+            size="small"
+            clearable
+            :show-button="false"
+            :min="0"
+            :precision="0"
+            placeholder="首字 ≥ ms"
+            @keyup.enter="handleSearch"
+            @blur="handleSearch"
+          />
+          <n-select
+            v-model:value="filters.sortBy"
+            class="table-filter-select log-filter"
+            size="small"
+            :options="sortOptions"
+            @update:value="handleSearch"
+          />
           <n-input
             v-model:value="filters.traceID"
             class="table-filter-input log-trace-filter"
@@ -81,6 +131,7 @@
             <n-switch v-model:value="autoRefresh" size="small" aria-label="自动刷新日志" />
             <span>自动刷新</span>
           </label>
+          <n-button size="small" secondary :loading="exporting" @click="handleExport">导出 CSV</n-button>
           <n-button
             size="small"
             type="error"
@@ -103,7 +154,7 @@
             :locale="tableLocale"
             :pagination="false"
             :single-line="false"
-            :scroll-x="1710"
+            :scroll-x="1840"
             :row-key="(row: RequestLog) => row.id"
             v-model:checked-row-keys="checkedRowKeys"
             :row-props="rowProps"
@@ -132,12 +183,13 @@
 
 <script setup lang="ts">
 import {computed, h, onMounted, onUnmounted, watch, reactive, ref} from 'vue'
-import {type DataTableColumns, NAlert, NButton, NDataTable, NDatePicker, NIcon, NInput, NPagination, NSelect, NSwitch, NSpace, NTag, NTooltip,} from 'naive-ui'
+import {type DataTableColumns, NAlert, NButton, NDataTable, NDatePicker, NIcon, NInput, NInputNumber, NPagination, NSelect, NSwitch, NSpace, NTag, NTooltip,} from 'naive-ui'
 import {SearchOutline} from '@vicons/ionicons5'
 import {type RequestLog, type RequestLogListParams, requestLogService} from '@/services/requestLogService'
 import {modelApi} from '@/services/modelService'
 import {channelApi} from '@/services/channelService'
 import RequestLogDetailDrawer from '@/components/RequestLogDetailDrawer.vue'
+import {outputTokensPerSecond} from '@/utils/requestLog'
 import {COL_WIDTH} from '@/constants/tableColumns'
 import {formatUSD} from '@/utils/number'
 import {getErrorMessage, toastApiError} from '@/utils/error'
@@ -162,6 +214,22 @@ const statusOptions = [
   {label: '成功', value: 'success'},
   {label: '失败', value: 'failed'},
 ]
+const failureTypeOptions = [
+  {label: '硬失败（触发熔断）', value: 'hard'},
+  {label: '软失败（不熔断）', value: 'soft'},
+  {label: '模型不存在', value: 'model_not_found'},
+]
+const failureScopeOptions = [
+  {label: '密钥', value: 'key'},
+  {label: '渠道模型', value: 'model_config'},
+  {label: '密钥 + 渠道模型', value: 'both'},
+]
+const sortOptions = [
+  {label: '按时间排序', value: 'created_at'},
+  {label: '按耗时排序', value: 'duration_ms'},
+  {label: '按首字延迟排序', value: 'first_content_ms'},
+]
+const exporting = ref(false)
 const retryOptions = [
   {label: '有重试', value: 'true'},
   {label: '无重试', value: 'false'},
@@ -179,6 +247,11 @@ interface FilterState {
   model: string | null
   channelID: number | null
   traceID: string
+  failureType: string | null
+  failureScope: string | null
+  statusCode: number | null
+  minFirstMS: number | null
+  sortBy: 'created_at' | 'duration_ms' | 'first_content_ms'
 }
 
 const filters = reactive<FilterState>({
@@ -188,6 +261,11 @@ const filters = reactive<FilterState>({
   model: null,
   channelID: null,
   traceID: '',
+  failureType: null,
+  failureScope: null,
+  statusCode: null,
+  minFirstMS: null,
+  sortBy: 'created_at',
 })
 
 const pagination = reactive({
@@ -327,6 +405,19 @@ const columns = computed<DataTableColumns<RequestLog>>(() => [
     align: 'right',
   },
   {
+    title: '首字 / 速度',
+    key: 'first_content_ms',
+    width: 130,
+    align: 'right',
+    render: (row) => {
+      const parts: string[] = []
+      if (row.first_content_ms !== null && row.first_content_ms !== undefined) parts.push(formatDuration(row.first_content_ms))
+      const tps = outputTokensPerSecond(row)
+      if (tps !== null) parts.push(`${tps} t/s`)
+      return parts.join(' · ')
+    },
+  },
+  {
     title: '重试',
     key: 'retry_count',
     width: COL_WIDTH.retry,
@@ -389,9 +480,13 @@ function buildQuery(): RequestLogListParams {
   const q: RequestLogListParams = {
     page: pagination.page,
     page_size: pagination.pageSize,
-    sort_by: 'created_at',
+    sort_by: filters.sortBy,
     sort_order: 'desc',
   }
+  if (filters.failureType) q.failure_type = filters.failureType
+  if (filters.failureScope) q.failure_scope = filters.failureScope
+  if (filters.statusCode) q.status_code = filters.statusCode
+  if (filters.minFirstMS) q.min_first_content_ms = filters.minFirstMS
   if (filters.range) {
     q.start_at_ms = filters.range[0]
     q.end_at_ms = filters.range[1]
@@ -460,8 +555,24 @@ function handleReset() {
   filters.model = null
   filters.channelID = null
   filters.traceID = ''
+  filters.failureType = null
+  filters.failureScope = null
+  filters.statusCode = null
+  filters.minFirstMS = null
+  filters.sortBy = 'created_at'
   pagination.page = 1
  handleSearch()
+}
+
+async function handleExport() {
+  exporting.value = true
+  try {
+    await requestLogService.exportCSV(buildQuery())
+  } catch (err) {
+    toastApiError(err, '导出请求日志失败')
+  } finally {
+    exporting.value = false
+  }
 }
 
 async function handleDeleteSelected() {
@@ -554,6 +665,10 @@ function applyURLFilters() {
  const start=num('start_at_ms'),end=num('end_at_ms');filters.range=start&&end?[start,end]:null
  filters.model=str('model')||null;filters.channelID=num('channel_id')
  filters.traceID=str('trace_id')
+ filters.failureType=['hard','soft','model_not_found'].includes(str('failure_type'))?str('failure_type'):null
+ filters.failureScope=['key','model_config','both'].includes(str('failure_scope'))?str('failure_scope'):null
+ filters.statusCode=num('status_code');filters.minFirstMS=num('min_first_content_ms')
+ filters.sortBy=(['duration_ms','first_content_ms'].includes(str('sort_by'))?str('sort_by'):'created_at') as FilterState['sortBy']
  filters.status=['success','failed','pending'].includes(str('status'))?str('status') as FilterState['status']:null
  filters.hasRetry=['true','false'].includes(str('has_retry'))?str('has_retry') as FilterState['hasRetry']:null
  pagination.page=Math.floor(num('page')||1)
@@ -573,6 +688,11 @@ onUnmounted(()=>{++listSequence;if(refreshInterval)clearInterval(refreshInterval
 .log-trace-filter {
   width: 168px !important;
   flex: 0 0 168px;
+}
+
+.log-number-filter {
+  width: 104px;
+  flex: 0 0 104px;
 }
 
 /* 日志筛选项较多，收窄以减少换行 */

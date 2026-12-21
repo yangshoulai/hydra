@@ -204,6 +204,8 @@
         </div>
       </section>
 
+      <CircuitEventTimeline />
+
       <section class="panel-card">
         <header class="panel-card__header">
           <h3 class="panel-card__title">模型表现（近 24 小时）</h3>
@@ -269,6 +271,7 @@ import { useEventStream } from '@/composables/useEventStream'
 import QpsChart from '@/components/QpsChart.vue'
 import ModelUsageChart from '@/components/ModelUsageChart.vue'
 import GatewayPerformance from '@/components/GatewayPerformance.vue'
+import CircuitEventTimeline from '@/components/CircuitEventTimeline.vue'
 
 const metrics = ref<DashboardMetrics | null>(null)
 const costTitle = '按调用发生时模型管理中的价格估算（含重试尝试），模型未定价或用量未完整上报的调用不计入'

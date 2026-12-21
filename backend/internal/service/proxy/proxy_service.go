@@ -17,7 +17,9 @@ import (
 	configService "github.com/yangshoulai/hydra/internal/service/config"
 	loggerService "github.com/yangshoulai/hydra/internal/service/logger"
 	"github.com/yangshoulai/hydra/internal/service/metrics"
+	notificationService "github.com/yangshoulai/hydra/internal/service/notification"
 	"github.com/yangshoulai/hydra/internal/service/pricing"
+	"github.com/yangshoulai/hydra/internal/service/quota"
 	"github.com/yangshoulai/hydra/internal/service/requestlogfile"
 )
 
@@ -73,6 +75,9 @@ type ProxyService struct {
 	accessTokenRepo   *repository.AccessTokenRepository
 	settingService    *configService.SettingService
 	runtimeMetrics    *metrics.RuntimeMetrics
+	notifier          *notificationService.Service
+	quota             *quota.Manager
+	prom              *metrics.Prometheus
 
 	tokenUsageRecorder *TokenUsageRecorder
 	priceBook          *pricing.Book
@@ -182,6 +187,15 @@ func (ps *ProxyService) Close() {
 		ps.httpClient.Close()
 	}
 }
+
+// SetPrometheus 设置 Prometheus 指标注册表（可选）
+func (ps *ProxyService) SetPrometheus(prom *metrics.Prometheus) { ps.prom = prom }
+
+// SetQuotaManager 设置令牌配额管理器（可选），用于累计 TPM 与预算消耗
+func (ps *ProxyService) SetQuotaManager(manager *quota.Manager) { ps.quota = manager }
+
+// SetNotifier 设置系统通知服务（可选）
+func (ps *ProxyService) SetNotifier(notifier *notificationService.Service) { ps.notifier = notifier }
 
 func (ps *ProxyService) SetAttemptLogStore(store requestlogfile.Store) { ps.attemptLogStore = store }
 
@@ -388,6 +402,7 @@ func (ps *ProxyService) handleRouteFailure(c *gin.Context, proxyCtx *ProxyContex
 		ps.responseForwarder.ForwardErrorResponse(c, http.StatusConflict, routeErr.Error(), proxyCtx.TraceID)
 	} else {
 		ps.responseForwarder.ForwardErrorResponse(c, http.StatusBadGateway, "model unavailable: "+proxyCtx.Model, proxyCtx.TraceID)
+		ps.notifyRouteUnavailable(proxyCtx, routeErr)
 	}
 	ps.recordRequestMetrics(false, proxyCtx.Model, nil, 0, 0)
 	return routeErr
@@ -524,4 +539,48 @@ func (ps *ProxyService) RecorderErrors() map[string]uint64 {
 		result["request_log"] = ps.requestLogRecorder.dropped.Load()
 	}
 	return result
+}
+
+// RecorderQueueStat 异步写入队列水位
+type RecorderQueueStat struct {
+	Length   int    `json:"length"`
+	Capacity int    `json:"capacity"`
+	Dropped  uint64 `json:"dropped"`
+}
+
+// RecorderQueues 返回异步写入队列的当前水位与累计丢弃数
+func (ps *ProxyService) RecorderQueues() map[string]RecorderQueueStat {
+	result := map[string]RecorderQueueStat{}
+	if ps.tokenUsageRecorder != nil {
+		result["usage"] = RecorderQueueStat{Length: len(ps.tokenUsageRecorder.ch), Capacity: cap(ps.tokenUsageRecorder.ch), Dropped: ps.tokenUsageRecorder.dropped.Load()}
+	}
+	if ps.requestLogRecorder != nil {
+		result["request_log"] = RecorderQueueStat{Length: len(ps.requestLogRecorder.ch), Capacity: cap(ps.requestLogRecorder.ch), Dropped: ps.requestLogRecorder.dropped.Load()}
+	}
+	return result
+}
+
+// notifyRouteUnavailable 首次尝试即无可用路由时通知（说明该模型的所有渠道/密钥均不可用）。
+// 同一模型 10 分钟内只通知一次。
+func (ps *ProxyService) notifyRouteUnavailable(proxyCtx *ProxyContext, routeErr error) {
+	if ps.notifier == nil || proxyCtx.RouteAttempts > 0 || !errors.Is(routeErr, ErrNoAvailableRoute) {
+		return
+	}
+	endpointType := ""
+	if proxyCtx.Endpoint != nil {
+		endpointType = proxyCtx.Endpoint.GetType()
+	}
+	ps.notifier.NotifyAsync(notificationService.Event{
+		Type:        models.NotificationEventRouteUnavailable,
+		Title:       "模型当前没有可用路由",
+		CreatedAt:   time.Now(),
+		DedupKey:    proxyCtx.Model + "|" + endpointType,
+		DedupWindow: 10 * time.Minute,
+		Fields: []notificationService.Field{
+			{Name: "模型", Value: proxyCtx.Model},
+			{Name: "端点", Value: endpointType},
+			{Name: "原因", Value: "所有渠道、模型配置或密钥均处于停用/熔断/限流状态"},
+			{Name: "Trace ID", Value: proxyCtx.TraceID},
+		},
+	})
 }

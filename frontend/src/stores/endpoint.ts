@@ -7,6 +7,16 @@ export const useEndpointStore = defineStore('endpoint', () => {
   const endpoints = ref<EndpointInfo[]>([])
   const loading = ref(false)
   const loaded = ref(false)
+  /** 支持的协议转换：客户端协议 → 可选上游协议 */
+  const conversions = ref<Record<string, string[]>>({})
+  const conversionsLoaded = ref(false)
+
+  async function fetchConversions() {
+    if (conversionsLoaded.value) return conversions.value
+    conversions.value = await endpointApi.conversions()
+    conversionsLoaded.value = true
+    return conversions.value
+  }
 
   async function fetchEndpoints() {
     if (loaded.value) return endpoints.value
@@ -34,6 +44,8 @@ export const useEndpointStore = defineStore('endpoint', () => {
     loading,
     loaded,
     fetchEndpoints,
+    conversions,
+    fetchConversions,
     getEndpointByType,
     getEndpointByPath
   }

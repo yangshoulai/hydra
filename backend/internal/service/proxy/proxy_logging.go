@@ -13,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/yangshoulai/hydra/internal/endpoint"
 	"github.com/yangshoulai/hydra/internal/models"
+	"github.com/yangshoulai/hydra/internal/service/metrics"
 )
 
 // =============================================================================
@@ -337,6 +338,20 @@ func (ps *ProxyService) persistRequestLog(c *gin.Context, proxyCtx *ProxyContext
 	if log.FailureScope == string(FailureScopeNone) {
 		log.FailureScope = ""
 	}
+	if ps.prom != nil {
+		outcome := "failed"
+		switch {
+		case summary.clientCancelled:
+			outcome = "cancelled"
+		case log.Success:
+			outcome = "success"
+		}
+		ps.prom.ObserveRequest(metrics.RequestObservation{
+			Endpoint: log.EndpointType, Model: log.Model, Channel: log.FinalChannelName, Outcome: outcome,
+			DurationMS: log.DurationMS, FirstContentMS: log.FirstContentMS, Retries: log.RetryCount,
+			PromptTokens: log.PromptTokens, CompletionTokens: log.CompletionTokens, CostUSD: log.CostUSD,
+		})
+	}
 
 	event := RequestLogEvent{
 		Log:      log,
@@ -403,14 +418,17 @@ func buildRequestLogAttempts(log *models.RequestLog, attempts []*AttemptRecord) 
 // requestBodyForDebugLog 避免把图片编辑请求中的二进制或 base64 图片写入文本日志。
 // 原始大小仍由独立字段记录；JSON 仅保留顶层字段名，便于诊断协议差异。
 func requestBodyForDebugLog(body []byte, headers http.Header, endpointType string) string {
-	if endpointType != endpoint.TypeOpenAIImagesEdits {
-		return string(body)
-	}
-
 	contentType := strings.TrimSpace(headers.Get("Content-Type"))
 	mediaType := contentType
 	if parsed, _, err := mime.ParseMediaType(contentType); err == nil {
 		mediaType = parsed
+	}
+	if endpointType != endpoint.TypeOpenAIImagesEdits {
+		// 音频转写等 multipart 上传同样包含二进制文件，不写入文本日志
+		if mediaType == "multipart/form-data" {
+			return fmt.Sprintf("[multipart request body omitted; size=%d bytes]", len(body))
+		}
+		return string(body)
 	}
 
 	if mediaType == "application/json" {
