@@ -47,6 +47,7 @@
                 :single-line="false"
                 :pagination="false"
                 :row-key="(row) => row.config_id"
+                :scroll-x="720"
               />
             </div>
           </section>
@@ -529,6 +530,7 @@ function createColumns(channelId: number): DataTableColumns<ModelConfig> {
       title: '操作',
       key: 'actions',
       width: 100,
+      fixed: 'right',
       align: 'center',
       render: (row: ModelConfig) => {
         const isTesting = testingConfigs.value.has(row.config_id)

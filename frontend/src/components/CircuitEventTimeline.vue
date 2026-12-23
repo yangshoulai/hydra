@@ -100,6 +100,7 @@ const columns: DataTableColumns<CircuitEvent> = [
     title: '请求',
     key: 'trace_id',
     width: 90,
+    fixed: 'right',
     align: 'center',
     render: (row) =>
       row.trace_id

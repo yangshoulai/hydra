@@ -14,7 +14,7 @@
       <p v-if="status" class="form-hint">最近清理：{{ cleanupText }} · 迁移版本：{{ status.migrations?.[0]?.Version || '尚无记录' }}</p>
       <div class="backup-panel">
         <div class="backup-panel__header"><strong>已有备份</strong><span class="form-hint">可下载历史数据库快照</span></div>
-          <n-data-table :locale="{emptyText:'还没有数据库备份'}" :data="backups" :columns="backupColumns" :pagination="{pageSize:5}" />
+          <n-data-table :locale="{emptyText:'还没有数据库备份'}" :data="backups" :columns="backupColumns" :pagination="{pageSize:5}" :scroll-x="430" />
           <p class="form-hint">数据库备份包含密钥与访问令牌。恢复时停止服务，再使用备份替换数据库并处理对应 WAL/SHM 文件。</p>
       </div>
     </div>
@@ -78,7 +78,7 @@ const queueLabels:Record<string,string>={request_log:'日志写入队列',usage:
 const queueStats=computed(()=>Object.entries(status.value?.recorder_queues||{}).map(([key,q])=>({key,label:queueLabels[key]||key,value:`${q.length} / ${q.capacity}${q.dropped?` · 已丢弃 ${q.dropped}`:''}`,alert:q.dropped>0||q.length>=q.capacity*0.8})))
 const cleanupText=computed(()=>{const job=status.value?.jobs['request-log-cleanup'];return job?`${new Date(job.finished_at).toLocaleString('zh-CN')} · ${job.success?'成功':job.error}`:'本次启动后尚未执行'})
 function size(value:number){if(value>=1024**3)return `${(value/1024**3).toFixed(2)} GiB`;if(value>=1024**2)return `${(value/1024**2).toFixed(2)} MiB`;return `${(value/1024).toFixed(1)} KiB`}
-const backupColumns:DataTableColumns<Backup>=[{title:'文件',key:'name',minWidth:240},{title:'大小',key:'size',width:100,render:row=>size(row.size)},{title:'下载',key:'download',width:90,render:row=>h(NButton,{size:'small',onClick:()=>download(`/admin/api/system/backups/${encodeURIComponent(row.name)}`,row.name)},{default:()=> '下载'})}]
+const backupColumns:DataTableColumns<Backup>=[{title:'文件',key:'name',minWidth:240},{title:'大小',key:'size',width:100,render:row=>size(row.size)},{title:'下载',key:'download',width:90,fixed:'right',render:row=>h(NButton,{size:'small',onClick:()=>download(`/admin/api/system/backups/${encodeURIComponent(row.name)}`,row.name)},{default:()=> '下载'})}]
 const routeColumns:DataTableColumns<Route>=[{title:'渠道',key:'channel_name',minWidth:150},{title:'渠道模型',key:'channel_model',minWidth:180},{title:'优先级',key:'priority',width:80,render:row=>String(row.priority??0)},{title:'权重',key:'weight',width:80},{title:'结果',key:'available',width:110,render:row=>!row.available?'不可路由':row.active_tier?'可路由':'备用（低优先级）'},{title:'原因 / 密钥',key:'reasons',minWidth:260,render:row=>[...row.reasons,...row.keys.map(key=>`#${key.id} ${key.name||key.group}：${key.available?'可用':key.reason}`)].join('；')}]
 async function loadStatus(){try{const [s,b]=await Promise.all([apiClient.get('/admin/api/system/status'),apiClient.get('/admin/api/system/backups')]);status.value=s.data.data;backups.value=b.data.data;error.value=''}catch(err){error.value=getErrorMessage(err,'获取存储状态失败')}}
 async function loadDiagnosisOptions(){try{const [models,tokens]=await Promise.all([modelApi.list({page:1,page_size:1000,sort_by:'name',sort_order:'asc'}),tokensService.list({page:1,page_size:1000,status:'active',sort_by:'created_at',sort_order:'desc'})]);modelOptions.value=models.items.map(item=>({label:item.name,value:item.name}));tokenOptions.value=tokens.items.map(item=>({label:`${item.name}（${item.token_preview}）`,value:item.id}))}catch{/* 选项加载失败时不阻断其它运维功能 */}}

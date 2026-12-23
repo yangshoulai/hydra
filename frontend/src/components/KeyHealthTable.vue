@@ -10,6 +10,7 @@
       size="small"
       :striped="true"
       :single-line="false"
+      :scroll-x="648"
     />
   </div>
 </template>
@@ -145,10 +146,29 @@ const columns: DataTableColumns<KeyHealthRow> = [
     },
   },
   {
+    title: '延迟',
+    key: 'latency',
+    width: 72,
+    align: 'right',
+    render(row) {
+      if (!row.latency || row.latency === '-') {
+        return ''
+      }
+      const match = row.latency.match(/^([\d.]+)(.*)$/)
+      if (match) {
+        const value = parseFloat(match[1] || '')
+        const unit = match[2]
+        return h(NText, {}, {default: () => `${value.toFixed(2)}${unit}`})
+      }
+      return h(NText, {}, {default: () => row.latency})
+    },
+  },
+  {
     title: '测试',
     key: 'test_status',
     align: 'center',
     width: 96,
+    fixed: 'right',
     render(row) {
       if (testingKeys.value.has(row.channel_key_id)) {
         return h(
@@ -197,24 +217,6 @@ const columns: DataTableColumns<KeyHealthRow> = [
         },
         {default: () => '测试'},
       )
-    },
-  },
-  {
-    title: '延迟',
-    key: 'latency',
-    width: 72,
-    align: 'right',
-    render(row) {
-      if (!row.latency || row.latency === '-') {
-        return ''
-      }
-      const match = row.latency.match(/^([\d.]+)(.*)$/)
-      if (match) {
-        const value = parseFloat(match[1] || '')
-        const unit = match[2]
-        return h(NText, {}, {default: () => `${value.toFixed(2)}${unit}`})
-      }
-      return h(NText, {}, {default: () => row.latency})
     },
   },
   {

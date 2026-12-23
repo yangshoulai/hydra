@@ -65,7 +65,7 @@
             v-model:checked-row-keys="checkedKeys"
             :pagination="pagination"
             :single-line="false"
-            :scroll-x="1360"
+            :scroll-x="1236"
           />
         </div>
       </section>
@@ -79,70 +79,85 @@
     <n-modal
       v-model:show="showConfigDialog"
       preset="card"
-      title="端点与测试配置"
-      style="width: 580px"
+      style="width: min(600px, calc(100vw - 32px))"
       :closable="true"
     >
+      <template #header>
+        <div class="config-dialog__header">
+          <span>端点与测试配置</span>
+          <span class="config-dialog__model" :title="activeConfigRow?.channel_model">{{ activeConfigRow?.channel_model }}</span>
+        </div>
+      </template>
+
       <n-form label-placement="top" size="medium">
-        <n-form-item label="当前模型">
-          <n-text code>{{ activeConfigRow?.channel_model }}</n-text>
-        </n-form-item>
-        <n-form-item label="端点类型">
-          <n-select
-            v-model:value="configEditor.endpoint_types"
-            class="compact-multi-select"
-            :options="endpointTypeOptions"
-            multiple
-            size="small"
-            :max-tag-count="2"
-            placeholder="请选择端点类型"
-          />
-        </n-form-item>
-        <n-form-item label="密钥分组">
-          <n-select
-            v-model:value="configEditor.key_groups"
-            class="compact-multi-select"
-            :options="keyGroupOptions"
-            multiple
-            size="small"
-            :max-tag-count="2"
-            placeholder="请选择密钥分组"
-          />
-        </n-form-item>
-        <n-form-item v-if="convertibleEndpointTypes.length" label="协议转换">
-          <div class="form-stack protocol-map-editor">
-            <div v-for="clientType in convertibleEndpointTypes" :key="clientType" class="protocol-map-row">
-              <n-text depth="2" class="protocol-map-row__label">{{ endpointName(clientType) }}</n-text>
-              <n-select
-                :value="configEditor.protocol_map[clientType] || null"
-                size="small"
-                clearable
-                :options="conversionOptions(clientType)"
-                placeholder="直连（不转换）"
-                @update:value="(value: string | null) => setProtocolMap(clientType, value)"
-              />
+        <section class="config-dialog__section">
+          <n-form-item label="端点类型">
+            <n-select
+              v-model:value="configEditor.endpoint_types"
+              class="compact-multi-select"
+              :options="endpointTypeOptions"
+              multiple
+              size="small"
+              :max-tag-count="2"
+              placeholder="请选择端点类型"
+            />
+          </n-form-item>
+          <n-form-item label="密钥分组">
+            <n-select
+              v-model:value="configEditor.key_groups"
+              class="compact-multi-select"
+              :options="keyGroupOptions"
+              multiple
+              size="small"
+              :max-tag-count="3"
+              placeholder="请选择密钥分组"
+            />
+          </n-form-item>
+          <n-form-item v-if="convertibleEndpointTypes.length" label="协议转换">
+            <div class="form-stack">
+              <div class="protocol-map">
+                <div v-for="clientType in convertibleEndpointTypes" :key="clientType" class="protocol-map__row">
+                  <span class="protocol-map__client" :title="endpointName(clientType)">{{ endpointName(clientType) }}</span>
+                  <n-icon class="protocol-map__arrow" :size="14"><ArrowForwardOutline /></n-icon>
+                  <n-select
+                    :value="configEditor.protocol_map[clientType] || ''"
+                    size="small"
+                    :options="conversionOptions(clientType)"
+                    :aria-label="`${endpointName(clientType)} 的上游协议`"
+                    @update:value="(value: string) => setProtocolMap(clientType, value)"
+                  />
+                </div>
+              </div>
+              <p class="form-hint">左侧为客户端调用的协议，右侧为发往上游的协议，响应会自动转换回来。</p>
             </div>
-            <p class="form-hint">客户端按左侧协议调用时，网关转换为所选协议发往上游，响应再转换回来。</p>
+          </n-form-item>
+        </section>
+
+        <section class="config-dialog__section">
+          <n-form-item label="模型测试提示词（可选）">
+            <n-input
+              v-model:value="configEditor.test_prompt"
+              type="textarea"
+              :autosize="{ minRows: 2, maxRows: 5 }"
+              placeholder="为空时使用系统设置中的默认测试提示词"
+            />
+          </n-form-item>
+          <div class="config-dialog__test">
+            <span class="config-dialog__test-status" :title="activeTestDetail">{{ activeTesting ? '测试中...' : activeTestDetail || '尚未进行测试' }}</span>
+            <n-button size="small" secondary :loading="activeTesting" @click="handleTestActiveConfig">
+              <template #icon>
+                <n-icon><PlayOutline /></n-icon>
+              </template>
+              立即测试
+            </n-button>
           </div>
-        </n-form-item>
-        <n-form-item label="模型测试提示词（可选）">
-          <n-input
-            v-model:value="configEditor.test_prompt"
-            type="textarea"
-            :autosize="{ minRows: 2, maxRows: 5 }"
-            placeholder="为空时使用系统设置中的默认测试提示词"
-          />
-        </n-form-item>
+        </section>
       </n-form>
 
       <template #footer>
-        <n-space justify="space-between" align="center" style="width: 100%">
-          <n-text depth="3" style="font-size: 12px">{{ activeTestDetail || '尚未进行测试' }}</n-text>
-          <n-space>
-            <n-button @click="showConfigDialog = false">关闭</n-button>
-            <n-button secondary :loading="activeTesting" @click="handleTestActiveConfig">立即测试</n-button>
-            <n-button type="primary" @click="applyConfigEditor">应用</n-button>
-          </n-space>
+        <n-space justify="end">
+          <n-button @click="showConfigDialog = false">关闭</n-button>
+          <n-button type="primary" @click="applyConfigEditor">应用</n-button>
         </n-space>
       </template>
     </n-modal>
@@ -297,6 +312,7 @@ import {
 } from 'naive-ui'
 import {
   AddOutline,
+  ArrowForwardOutline,
   CheckmarkCircleOutline,
   CloseCircleOutline,
   PlayOutline,
@@ -722,6 +738,7 @@ const columns: DataTableColumns<ModelDisplayType> = [
     title: '端点 / 分组',
     key: 'config',
     width: 120,
+    fixed: 'right',
     align: 'center',
     render: (row) => {
       const endpointCount = (endpointTypesEditMap.value[row.key] || row.endpoint_types).length
@@ -751,6 +768,7 @@ const columns: DataTableColumns<ModelDisplayType> = [
     title: '操作',
     key: 'actions',
     width: 100,
+    fixed: 'right',
     align: 'center',
     render: (row) => {
       const children: VNodeChild[] = [
@@ -1122,10 +1140,13 @@ function endpointName(type: string) {
 }
 
 function conversionOptions(clientType: string) {
-  return (endpointStore.conversions[clientType] || []).map((type) => ({ label: `转换为 ${endpointName(type)}`, value: type }))
+  return [
+    { label: '直连（不转换）', value: '' },
+    ...(endpointStore.conversions[clientType] || []).map((type) => ({ label: endpointName(type), value: type })),
+  ]
 }
 
-function setProtocolMap(clientType: string, value: string | null) {
+function setProtocolMap(clientType: string, value: string) {
   const next = { ...configEditor.protocol_map }
   if (value) next[clientType] = value
   else delete next[clientType]
@@ -1535,20 +1556,83 @@ watch(
 </script>
 
 <style scoped>
-.protocol-map-editor {
-  width: 100%;
-  gap: 8px;
-}
-
-.protocol-map-row {
-  display: grid;
-  grid-template-columns: 150px 1fr;
-  gap: 8px;
+.config-dialog__header {
+  display: flex;
   align-items: center;
+  gap: 10px;
+  min-width: 0;
 }
 
-.protocol-map-row__label {
+.config-dialog__header > span:first-child {
+  flex: none;
+}
+
+.config-dialog__model {
+  min-width: 0;
+  overflow: hidden;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: #f0f0f0;
+  color: var(--hydra-text-secondary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.config-dialog__section + .config-dialog__section {
+  margin-top: 20px;
+  padding-top: 20px;
+  border-top: 1px solid var(--hydra-border);
+}
+
+.config-dialog__test {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 10px;
+}
+
+.config-dialog__test-status {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--hydra-text-tertiary);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.protocol-map {
+  border: 1px solid var(--hydra-border);
+  border-radius: var(--hydra-radius-md);
+  background: var(--hydra-bg-soft);
+}
+
+.protocol-map__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 14px minmax(0, 1.2fr);
+  align-items: center;
+  gap: 12px;
+  padding: 8px 8px 8px 12px;
+}
+
+.protocol-map__row + .protocol-map__row {
+  border-top: 1px solid var(--hydra-border);
+}
+
+.protocol-map__client {
+  overflow: hidden;
+  color: var(--hydra-text-secondary);
   font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.protocol-map__arrow {
+  color: var(--hydra-text-tertiary);
 }
 
 :deep(.n-data-table td) {
@@ -1568,8 +1652,8 @@ watch(
 :deep(.compact-multi-select .n-base-selection-label) {
   display: flex;
   align-items: center;
-  padding-top: 4px !important;
-  padding-bottom: 4px !important;
+  padding-top: 5px !important;
+  padding-bottom: 5px !important;
 }
 
 :deep(.compact-multi-select .n-base-selection-tags) {
@@ -1598,6 +1682,16 @@ watch(
   padding: 0 8px !important;
   display: inline-flex;
   align-items: center;
+}
+
+:deep(.compact-multi-select .n-base-selection-tag-wrapper .n-tag) {
+  background: #f0f0f0 !important;
+  font-weight: 500 !important;
+  letter-spacing: 0;
+}
+
+:deep(.compact-multi-select .n-base-selection-tag-wrapper .n-tag .n-tag__border) {
+  display: none;
 }
 
 :deep(.compact-multi-select .n-base-selection-tag-wrapper .n-tag .n-tag__content) {
