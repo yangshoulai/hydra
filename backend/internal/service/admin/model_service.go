@@ -245,7 +245,7 @@ func (s *ModelService) Delete(ctx context.Context, id uint) error {
 		return err
 	}
 	if len(configs) > 0 {
-		return ErrModelInUse
+		return &ModelInUseError{Channels: channelNames(configs)}
 	}
 
 	if err := s.modelRepo.Delete(ctx, id); err != nil {
@@ -259,6 +259,31 @@ func (s *ModelService) Delete(ctx context.Context, id uint) error {
 	)
 
 	return nil
+}
+
+// ModelInUseError 模型仍被渠道引用，携带引用它的渠道名
+type ModelInUseError struct {
+	Channels []string
+}
+
+func (e *ModelInUseError) Error() string {
+	return ErrModelInUse.Error() + ": " + strings.Join(e.Channels, ", ")
+}
+
+// Unwrap 支持 errors.Is(err, ErrModelInUse)
+func (e *ModelInUseError) Unwrap() error { return ErrModelInUse }
+
+func channelNames(configs []*models.ChannelModelConfig) []string {
+	names := make([]string, 0, len(configs))
+	seen := make(map[uint]bool, len(configs))
+	for _, config := range configs {
+		if seen[config.ChannelID] || config.Channel == nil {
+			continue
+		}
+		seen[config.ChannelID] = true
+		names = append(names, config.Channel.Name)
+	}
+	return names
 }
 
 // ImportResult 从模型库导入的结果
@@ -341,7 +366,9 @@ type ModelListResponse struct {
 // ModelListItem 模型列表项（嵌入原模型 + 扩展统计）
 type ModelListItem struct {
 	models.Model
-	ChannelCount int64 `json:"channel_count"`
+	// ChannelCount 全部关联渠道数（含已停用）；ActiveChannelCount 为渠道与模型配置均启用的数量
+	ChannelCount       int64 `json:"channel_count"`
+	ActiveChannelCount int64 `json:"active_channel_count"`
 	// Available 当前是否可被调用（有启用渠道、可用密钥且未熔断），即是否出现在 /v1/models
 	Available bool `json:"available"`
 }
@@ -380,12 +407,12 @@ func (s *ModelService) ListWithFilter(ctx context.Context, req ModelListRequest)
 	for _, m := range modelList {
 		names = append(names, m.Name)
 	}
-	counts, err := s.modelConfigRepo.CountDistinctChannelsByModels(ctx, names)
+	counts, err := s.modelConfigRepo.CountChannelsByModels(ctx, names)
 	if err != nil {
 		s.logger.Warn("聚合模型渠道数失败",
 			slog.String("error", err.Error()),
 		)
-		counts = map[string]int64{}
+		counts = map[string]repository.ModelChannelCount{}
 	}
 
 	available := map[string]bool{}
@@ -399,9 +426,10 @@ func (s *ModelService) ListWithFilter(ctx context.Context, req ModelListRequest)
 	items := make([]ModelListItem, 0, len(modelList))
 	for _, m := range modelList {
 		items = append(items, ModelListItem{
-			Model:        m,
-			ChannelCount: counts[m.Name],
-			Available:    available[m.Name],
+			Model:              m,
+			ChannelCount:       counts[m.Name].Total,
+			ActiveChannelCount: counts[m.Name].Active,
+			Available:          available[m.Name],
 		})
 	}
 

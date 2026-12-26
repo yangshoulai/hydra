@@ -308,7 +308,21 @@ const columns = computed<DataTableColumns<Model>>(() => [
     sortOrder: sortOrderOf('input_price'),
     render: (row) => renderPriceCell(row),
   },
-  { title: '渠道', key: 'channel_count', width: 70, align: 'center', render: (row) => row.channel_count ?? 0 },
+  {
+    title: '渠道',
+    key: 'channel_count',
+    width: 70,
+    align: 'center',
+    render: (row) => {
+      const total = row.channel_count ?? 0
+      const active = row.active_channel_count ?? 0
+      if (active === total) return total
+      return h(NTooltip, null, {
+        trigger: () => h('span', `${active} / ${total}`),
+        default: () => `关联 ${total} 个渠道，其中 ${active} 个启用；其余的渠道或模型配置已停用`,
+      })
+    },
+  },
   {
     title: '元数据',
     key: 'auto_sync',

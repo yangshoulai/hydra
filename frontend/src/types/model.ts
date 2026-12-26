@@ -36,8 +36,10 @@ export interface Model extends ModelSpec {
   synced_at: string | null
   created_at: string
   updated_at: string
-  /** 关联渠道数（由后端列表接口聚合返回） */
+  /** 关联渠道数，含已停用（由后端列表接口聚合返回） */
   channel_count?: number
+  /** 渠道与模型配置均启用的渠道数 */
+  active_channel_count?: number
   /** 当前是否可被调用，即是否出现在 /v1/models（由后端列表接口返回） */
   available?: boolean
 }

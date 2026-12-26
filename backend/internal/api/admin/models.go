@@ -55,7 +55,12 @@ func (h *ModelHandler) writeModelError(c *gin.Context, err error, action string)
 	case errors.Is(err, admin.ErrModelNameExists):
 		c.JSON(http.StatusConflict, gin.H{"error": "模型名称已存在"})
 	case errors.Is(err, admin.ErrModelInUse):
-		c.JSON(http.StatusConflict, gin.H{"error": "模型仍被渠道配置使用，请先移除相关渠道模型"})
+		message := "模型仍被渠道使用，请先在渠道中移除该模型"
+		var inUse *admin.ModelInUseError
+		if errors.As(err, &inUse) && len(inUse.Channels) > 0 {
+			message = "模型仍被渠道「" + strings.Join(inUse.Channels, "」「") + "」使用（含已停用的配置），请先在渠道中移除该模型"
+		}
+		c.JSON(http.StatusConflict, gin.H{"error": message})
 	case errors.Is(err, admin.ErrCatalogEntryMissing):
 		c.JSON(http.StatusBadRequest, gin.H{"error": "关联的模型库条目不存在，请先同步模型库"})
 	case errors.Is(err, admin.ErrInvalidInput):

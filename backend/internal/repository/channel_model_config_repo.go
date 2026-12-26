@@ -21,29 +21,35 @@ func NewChannelModelConfigRepository(db *gorm.DB) *ChannelModelConfigRepository 
 	return &ChannelModelConfigRepository{db: db}
 }
 
-// CountDistinctChannelsByModels 批量统计一组模型各自关联的渠道数量
-// 返回 map[model]count；只统计 active 的配置。未命中模型默认为 0。
-func (r *ChannelModelConfigRepository) CountDistinctChannelsByModels(ctx context.Context, models []string) (map[string]int64, error) {
-	result := make(map[string]int64, len(models))
-	if len(models) == 0 {
+// ModelChannelCount 统一模型关联的渠道数
+type ModelChannelCount struct {
+	Total  int64 // 全部关联渠道，含已停用，与删除校验口径一致
+	Active int64 // 渠道与渠道模型配置均启用
+}
+
+// CountChannelsByModels 批量统计一组模型各自关联的渠道数量
+func (r *ChannelModelConfigRepository) CountChannelsByModels(ctx context.Context, names []string) (map[string]ModelChannelCount, error) {
+	result := make(map[string]ModelChannelCount, len(names))
+	if len(names) == 0 {
 		return result, nil
 	}
-	type row struct {
-		Model string
-		Count int64
+	var rows []struct {
+		Model  string
+		Total  int64
+		Active int64
 	}
-	var rows []row
 	err := r.db.WithContext(ctx).
-		Table("channel_model_configs").
-		Select("model, COUNT(DISTINCT channel_id) AS count").
-		Where("model IN ? AND status = ?", models, "active").
-		Group("model").
-		Find(&rows).Error
+		Table("channel_model_configs AS cmc").
+		Joins("INNER JOIN channels ch ON ch.id = cmc.channel_id").
+		Select("cmc.model AS model, COUNT(DISTINCT cmc.channel_id) AS total, COUNT(DISTINCT CASE WHEN cmc.status = 'active' AND ch.status = 'active' THEN cmc.channel_id END) AS active").
+		Where("cmc.model IN ?", names).
+		Group("cmc.model").
+		Scan(&rows).Error
 	if err != nil {
 		return nil, err
 	}
-	for _, r := range rows {
-		result[r.Model] = r.Count
+	for _, row := range rows {
+		result[row.Model] = ModelChannelCount{Total: row.Total, Active: row.Active}
 	}
 	return result, nil
 }
