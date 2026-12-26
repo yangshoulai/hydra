@@ -56,7 +56,7 @@ func newApplyFixture(t *testing.T) *applyFixture {
 	}
 	create := func(channelID uint, model string) uint {
 		cfg := &models.ChannelModelConfig{ChannelID: channelID, Model: model, ChannelModel: model, Weight: 100, Status: "active",
-			EndpointTypes: models.EndpointTypes{endpoint.TypeOpenAIChatCompletions}, KeyGroups: models.KeyGroups{"Default"}}
+			EndpointTypes: models.EndpointTypes{endpoint.TypeOpenAIChatCompletions}}
 		if err := configRepo.Create(ctx, cfg); err != nil {
 			t.Fatal(err)
 		}

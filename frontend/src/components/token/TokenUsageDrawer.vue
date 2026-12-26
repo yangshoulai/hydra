@@ -31,12 +31,16 @@
 
           <section>
             <h4 class="usage-section__title">按日趋势</h4>
-            <n-data-table size="small" :columns="dailyColumns" :data="report?.daily || []" :pagination="false" :locale="emptyLocale" />
+            <n-data-table size="small" :columns="dailyColumns" :data="report?.daily || []" :pagination="false">
+              <template #empty><table-empty :text="emptyLocale.emptyText" /></template>
+            </n-data-table>
           </section>
 
           <section>
             <h4 class="usage-section__title">按模型</h4>
-            <n-data-table size="small" :columns="modelColumns" :data="report?.by_model || []" :pagination="false" :locale="emptyLocale" />
+            <n-data-table size="small" :columns="modelColumns" :data="report?.by_model || []" :pagination="false">
+              <template #empty><table-empty :text="emptyLocale.emptyText" /></template>
+            </n-data-table>
           </section>
 
           <section>
@@ -46,9 +50,10 @@
               :columns="errorColumns"
               :data="report?.recent_errors || []"
               :pagination="false"
-              :locale="{ emptyText: '期间内没有失败请求' }"
               :scroll-x="760"
-            />
+            >
+              <template #empty><table-empty text="期间内没有失败请求" /></template>
+            </n-data-table>
           </section>
         </div>
       </n-spin>
@@ -57,6 +62,9 @@
 </template>
 
 <script setup lang="ts">
+import TableEmpty from '@/components/TableEmpty.vue'
+import { formatDateTime } from '@/utils/format'
+import { FAILURE_STAGE_LABELS, labelOf } from '@/utils/requestLog'
 import { computed, ref, watch } from 'vue'
 import {
   type DataTableColumns,
@@ -151,10 +159,10 @@ const modelColumns: DataTableColumns<TokenUsageReport['by_model'][number]> = [
 ]
 
 const errorColumns: DataTableColumns<RequestLog> = [
-  { title: '时间', key: 'created_at', width: 170 },
+  { title: '时间', key: 'created_at', width: 170, render: (row) => formatDateTime(row.created_at) },
   { title: '模型', key: 'model', width: 160, ellipsis: { tooltip: true } },
   { title: '状态码', key: 'status_code', width: 86, align: 'center', render: (row) => (row.status_code ? String(row.status_code) : '') },
-  { title: '失败类型', key: 'failure_type', width: 120, render: (row) => (row.failure_type && row.failure_type !== '-' ? row.failure_type : '') },
+  { title: '失败阶段', key: 'failure_stage', width: 130, render: (row) => labelOf(FAILURE_STAGE_LABELS, row.failure_stage) },
   { title: '错误信息', key: 'error_message', minWidth: 220, ellipsis: { tooltip: true } },
 ]
 

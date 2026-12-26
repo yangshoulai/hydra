@@ -43,7 +43,7 @@ func NewModelSyncHandler(
 // @Success 200 {object} modelsync.SyncResult
 // @Failure 400 {object} map[string]any
 // @Failure 404 {object} map[string]any
-// @Failure 500 {object} map[string]any
+// @Failure 502 {object} map[string]any
 // @Router /admin/api/channels/{id}/sync-models [post]
 func (h *ModelSyncHandler) SyncChannelModels(c *gin.Context) {
 	idStr := c.Param("id")
@@ -54,7 +54,7 @@ func (h *ModelSyncHandler) SyncChannelModels(c *gin.Context) {
 			slog.String("error", err.Error()),
 		)
 		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "invalid channel id",
+			"error": "渠道 ID 无效",
 		})
 		return
 	}
@@ -66,7 +66,7 @@ func (h *ModelSyncHandler) SyncChannelModels(c *gin.Context) {
 			slog.String("error", err.Error()),
 		)
 		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": "failed to get channel",
+			"error": "查询渠道失败",
 		})
 		return
 	}
@@ -76,7 +76,7 @@ func (h *ModelSyncHandler) SyncChannelModels(c *gin.Context) {
 			slog.Uint64("channel_id", id),
 		)
 		c.JSON(http.StatusNotFound, gin.H{
-			"error": "channel not found",
+			"error": "渠道不存在",
 		})
 		return
 	}
@@ -89,9 +89,8 @@ func (h *ModelSyncHandler) SyncChannelModels(c *gin.Context) {
 			slog.String("channel_name", channel.Name),
 			slog.String("error", err.Error()),
 		)
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": "failed to sync models: " + err.Error(),
-		})
+		// 失败原因来自上游（密钥、地址或网络），不是网关内部错误
+		c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
 		return
 	}
 
@@ -129,14 +128,14 @@ func (h *ModelSyncHandler) RegisterRoutes(r *gin.RouterGroup) {
 func (h *ModelSyncHandler) TestModel(c *gin.Context) {
 	id, err := strconv.ParseUint(c.Param("id"), 10, 32)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid channel id"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "渠道 ID 无效"})
 		return
 	}
 
 	var req modeltest.Request
 	if err := c.ShouldBindJSON(&req); err != nil {
-		h.logger.Warn("invalid test model request", slog.String("error", err.Error()))
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request format"})
+		h.logger.Warn("非法的模型测试请求", slog.String("error", err.Error()))
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请求内容格式不正确"})
 		return
 	}
 
@@ -145,7 +144,7 @@ func (h *ModelSyncHandler) TestModel(c *gin.Context) {
 		var inputErr *modeltest.InputError
 		switch {
 		case errors.Is(err, modeltest.ErrChannelNotFound):
-			c.JSON(http.StatusNotFound, gin.H{"error": "channel not found"})
+			c.JSON(http.StatusNotFound, gin.H{"error": "渠道不存在"})
 		case errors.As(err, &inputErr):
 			c.JSON(http.StatusBadRequest, gin.H{"error": inputErr.Message})
 		default:

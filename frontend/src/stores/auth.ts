@@ -5,7 +5,7 @@
 import {defineStore} from 'pinia'
 import {computed, ref} from 'vue'
 import {authApi} from '../services/authService'
-import {isAccessTokenExpired, saveAuthTokens} from '../services/authSession'
+import {isAccessTokenExpired, saveAuthTokens, setDefaultPasswordFlag} from '../services/authSession'
 import type {AdminUser} from '../types/auth'
 
 export const useAuthStore = defineStore('auth', () => {
@@ -41,6 +41,7 @@ export const useAuthStore = defineStore('auth', () => {
 
             // 保存用户信息
             user.value = response.user
+            setDefaultPasswordFlag(!!response.user.default_password)
 
             return {success: true}
         } catch (err) {

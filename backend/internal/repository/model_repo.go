@@ -224,9 +224,9 @@ type ServableRoute struct {
 	KeyID    uint
 }
 
-// ListServableRoutes 查询结构上可路由的组合，条件与代理路由（FindByModel + ChannelSelector）一致：
+// ListServableRoutes 查询结构上可路由的组合，条件与代理路由（ChannelRepository.FindByModel + LoadBalancer.collectCandidates）一致：
 // 统一模型存在、渠道与渠道模型配置均启用、配置至少声明一个端点类型（指定 endpointType 时须包含该类型），
-// 且渠道下存在启用的、分组属于该配置密钥分组的密钥。熔断等运行时状态由调用方再过滤。
+// 且渠道下存在启用的密钥。熔断等运行时状态由调用方再过滤。
 func (r *ModelRepository) ListServableRoutes(ctx context.Context, endpointType string) ([]ServableRoute, error) {
 	endpointCond := ""
 	args := []any{}
@@ -239,7 +239,6 @@ FROM channel_model_configs cmc
 INNER JOIN models m ON m.name = cmc.model
 INNER JOIN channels ch ON ch.id = cmc.channel_id AND ch.status = 'active'
 INNER JOIN channel_keys k ON k.channel_id = ch.id AND k.status = 'active'
-  AND k.channel_key_group IN (SELECT value FROM json_each(COALESCE(NULLIF(cmc.key_groups, ''), '["Default"]')))
 WHERE cmc.status = 'active'
   AND EXISTS (SELECT 1 FROM channel_model_config_endpoint_types et WHERE et.channel_model_config_id = cmc.id` + endpointCond + `)`
 	var routes []ServableRoute

@@ -12,7 +12,9 @@
     <div class="panel-card__body">
       <n-alert v-if="error" type="error" :bordered="false">{{ error }}</n-alert>
       <n-empty v-else-if="trend && !models.length" description="区间内没有可展示的模型用量" />
-      <n-data-table v-else-if="tableView" :locale="{ emptyText: '所选时间范围内暂无用量' }" :data="trend?.rows || []" :columns="columns" :pagination="{ pageSize: 10 }" :scroll-x="990" />
+      <n-data-table v-else-if="tableView" :data="trend?.rows || []" :columns="columns" :pagination="{ pageSize: 10 }" :scroll-x="990">
+        <template #empty><table-empty text="所选时间范围内暂无用量" /></template>
+      </n-data-table>
       <div v-show="!tableView && models.length > 0" ref="chartElement" class="model-usage-chart" role="img" aria-label="按日期和模型展示 Token 用量折线图，可切换数据表" />
       <p v-if="dimension === 'cost_usd'" class="form-hint">费用按调用发生时模型管理中的价格估算（美元，非渠道实际结算价）；模型未定价或输入/输出未完整上报的调用不计入。</p>
       <p v-if="unknownRequests" class="form-hint">{{ unknownRequests }} 次请求的用量不完整，已知部分仍计入；空缺数据不会填成 0。</p>
@@ -22,6 +24,7 @@
   </section>
 </template>
 <script setup lang="ts">
+import TableEmpty from '@/components/TableEmpty.vue'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { NAlert, NButton, NDataTable, NEmpty, NSelect, type DataTableColumns } from 'naive-ui'
@@ -64,7 +67,9 @@ function valueFor(row: ModelUsageDay, key: string): number | null {
  return (counts[key] || 0)>0 ? values[key] ?? null : null
 }
 const chartPalette = ['#3157c7', '#159570', '#7650c9', '#c05b3d', '#ad7c22', '#66829f', '#a35c92', '#2f8b9c']
-function modelColor(name:string) { let hash=0; for (const char of name) hash=(hash*31+char.charCodeAt(0))>>>0; return chartPalette[hash % chartPalette.length] }
+/** 按名称顺序取色，系列数不超过色板时不会重复 */
+const modelColors = computed(() => new Map([...models.value].sort().map((name, index) => [name, chartPalette[index % chartPalette.length]!])))
+function modelColor(name: string) { return modelColors.value.get(name) || chartPalette[0]! }
 function tokenLabel(value:number|null|undefined) { return value == null ? '未上报' : formatCompactNumber(value) }
 function formatValue(value:number|null|undefined, key:string) { return key === 'cost_usd' ? (value == null ? '未计价' : formatUSD(value)) : tokenLabel(value) }
 function tooltipHTML(date:string, entries:Array<{seriesName:string;value:unknown}>):string {

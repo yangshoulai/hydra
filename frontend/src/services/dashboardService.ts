@@ -105,8 +105,10 @@ export interface ChannelHealthMetrics {
 export interface CircuitSnapshot {
   kind: 'key' | 'model'
   id: number
+  /** 密钥备注（缺省为脱敏密钥）或渠道模型名 */
+  name: string
   channel_id: number
-  state: 'cooling' | 'inactive'
+  state: 'cooling' | 'rate_limited' | 'inactive'
   failure_count: number
   last_failure: string
   cooling_ends_at: string

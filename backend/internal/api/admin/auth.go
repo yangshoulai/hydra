@@ -2,8 +2,10 @@ package admin
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -17,6 +19,7 @@ type AuthHandler struct {
 	authService     *admin.AuthService
 	logger          *slog.Logger
 	notificationSvc *notificationService.Service
+	loginGuard      *admin.LoginGuard
 }
 
 // NewAuthHandler 创建认证处理器
@@ -25,6 +28,7 @@ func NewAuthHandler(authService *admin.AuthService, logger *slog.Logger, notific
 		authService:     authService,
 		logger:          logger,
 		notificationSvc: notificationSvc,
+		loginGuard:      admin.NewLoginGuard(),
 	}
 }
 
@@ -43,15 +47,23 @@ func (h *AuthHandler) Login(c *gin.Context) {
 	var req admin.LoginRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		h.logger.Warn("无效的登录请求", slog.String("error", err.Error()))
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request format"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请求内容格式不正确"})
+		return
+	}
+
+	source := c.ClientIP()
+	if wait := h.loginGuard.RetryAfter(source); wait > 0 {
+		c.Header("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
+		c.JSON(http.StatusTooManyRequests, gin.H{"error": fmt.Sprintf("登录失败次数过多，请 %d 分钟后再试", int(wait.Minutes())+1)})
 		return
 	}
 
 	resp, err := h.authService.Login(c.Request.Context(), &req)
 	if err != nil {
-		if err == admin.ErrInvalidCredentials {
+		if errors.Is(err, admin.ErrInvalidCredentials) {
+			h.loginGuard.Fail(source)
 			c.JSON(http.StatusUnauthorized, gin.H{
-				"error": "invalid username or password",
+				"error": "用户名或密码不正确",
 			})
 			return
 		}
@@ -61,11 +73,12 @@ func (h *AuthHandler) Login(c *gin.Context) {
 			slog.String("error", err.Error()),
 		)
 		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": "login failed",
+			"error": "登录失败，请稍后重试",
 		})
 		return
 	}
 
+	h.loginGuard.Reset(source)
 	h.notifyAdminEvent(models.NotificationEventAdminLogin, "管理员登录", c, resp.User.Username)
 
 	c.JSON(http.StatusOK, resp)
@@ -87,7 +100,7 @@ func (h *AuthHandler) ChangePassword(c *gin.Context) {
 	// 从 JWT 中间件设置的上下文中获取用户 ID
 	userID, exists := c.Get("user_id")
 	if !exists {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "未登录"})
 		return
 	}
 
@@ -96,11 +109,16 @@ func (h *AuthHandler) ChangePassword(c *gin.Context) {
 		h.logger.Warn("无效的修改密码请求",
 			slog.String("error", err.Error()),
 		)
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request format"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请求内容格式不正确"})
 		return
 	}
 
-	if err := h.authService.ChangePassword(c.Request.Context(), userID.(uint), &req); err != nil {
+	tokens, err := h.authService.ChangePassword(c.Request.Context(), userID.(uint), &req)
+	if err != nil {
+		if errors.Is(err, admin.ErrPasswordUnchanged) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "新密码不能与当前密码相同"})
+			return
+		}
 		if errors.Is(err, admin.ErrInvalidOldPassword) {
 			c.JSON(http.StatusBadRequest, gin.H{
 				"error": "当前密码不正确",
@@ -109,14 +127,14 @@ func (h *AuthHandler) ChangePassword(c *gin.Context) {
 		}
 
 		h.logger.Error("修改密码失败", slog.String("error", err.Error()))
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to change password"})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "修改密码失败"})
 		return
 	}
 
 	username, _ := c.Get("username")
 	h.notifyAdminEvent(models.NotificationEventAdminPasswordChange, "管理员修改密码", c, stringValue(username))
 
-	c.JSON(http.StatusOK, gin.H{"message": "password changed successfully"})
+	c.JSON(http.StatusOK, tokens)
 }
 
 // RefreshToken 刷新访问令牌
@@ -134,14 +152,14 @@ func (h *AuthHandler) RefreshToken(c *gin.Context) {
 	var req admin.RefreshTokenRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		h.logger.Warn("无效的刷新令牌请求", slog.String("error", err.Error()))
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request format"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请求内容格式不正确"})
 		return
 	}
 
 	resp, err := h.authService.RefreshToken(c.Request.Context(), &req)
 	if err != nil {
 		h.logger.Warn("刷新令牌失败", slog.String("error", err.Error()))
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "failed to refresh token"})
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "登录已失效，请重新登录"})
 		return
 	}
 

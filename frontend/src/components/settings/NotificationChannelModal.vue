@@ -45,7 +45,7 @@
       <n-space>
         <n-button @click="emit('update:show', false)">取消</n-button>
         <n-button :loading="testing" @click="handleTest">发送测试</n-button>
-        <n-button type="primary" @click="handleConfirm">保存到草稿</n-button>
+        <n-button type="primary" @click="handleConfirm">确定</n-button>
       </n-space>
     </template>
   </n-modal>
@@ -53,9 +53,9 @@
 
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
-import axios from 'axios'
 import { NButton, NInput, NModal, NSelect, NSpace, useMessage } from 'naive-ui'
 import { settingsService } from '@/services/settingsService'
+import { getErrorMessage } from '@/utils/error'
 
 export type NotificationChannel = 'telegram' | 'webhook'
 export type WebhookFormat = 'generic' | 'feishu' | 'wecom' | 'dingtalk'
@@ -145,8 +145,7 @@ async function handleTest() {
     await settingsService.testNotification({ channel: props.channel, ...value })
     message.success('测试通知已发送')
   } catch (err) {
-    const detail = axios.isAxiosError(err) ? (err.response?.data as { message?: string } | undefined)?.message : ''
-    message.error(detail || '测试通知发送失败')
+    message.error(getErrorMessage(err, '测试通知发送失败'))
   } finally {
     testing.value = false
   }

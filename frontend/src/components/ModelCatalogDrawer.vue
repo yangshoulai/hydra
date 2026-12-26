@@ -51,13 +51,14 @@
             :columns="columns"
             :data="entries"
             :loading="loading"
-            :locale="tableLocale"
             :pagination="false"
             :single-line="false"
             :scroll-x="1000"
             :max-height="'calc(100vh - 330px)'"
             :row-key="(row: CatalogEntry) => row.id"
-          />
+          >
+            <template #empty><table-empty :text="tableLocale.emptyText" /></template>
+          </n-data-table>
           <div class="table-pagination">
             <n-pagination
               v-model:page="pagination.page"
@@ -91,6 +92,7 @@
 </template>
 
 <script setup lang="ts">
+import TableEmpty from '@/components/TableEmpty.vue'
 import { computed, h, reactive, ref, watch } from 'vue'
 import {
   type DataTableColumns,

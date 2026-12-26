@@ -44,12 +44,8 @@ func (h *GenericHandler) Handle(c *gin.Context) {
 
 		// 如果响应还没有发送，返回错误
 		if !c.Writer.Written() {
-			c.JSON(http.StatusInternalServerError, gin.H{
-				"error": gin.H{
-					"message":  "Internal server error",
-					"type":     "internal_error",
-					"trace_id": traceID,
-				},
+			endpoint.AbortWithClientError(c, endpoint.ClientError{
+				Status: http.StatusInternalServerError, Message: "Internal server error", TraceID: traceID,
 			})
 		}
 		return

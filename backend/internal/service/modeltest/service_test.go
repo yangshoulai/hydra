@@ -47,7 +47,7 @@ func newFixture(t *testing.T, upstream http.HandlerFunc, keys ...models.ChannelK
 		t.Fatalf("create channel: %v", err)
 	}
 	if len(keys) == 0 {
-		keys = []models.ChannelKey{{ChannelKeyValue: "sk-default", ChannelKeyGroup: "Default"}}
+		keys = []models.ChannelKey{{ChannelKeyValue: "sk-default"}}
 	}
 	for i := range keys {
 		keys[i].ChannelID = channel.ID
@@ -127,34 +127,53 @@ func TestStreamFallbackAndTruncatedFailure(t *testing.T) {
 	if n := utf8.RuneCountInString(resp.NonStream.Message); n > maxFailureBodyRunes+100 {
 		t.Fatalf("failure message not truncated: %d runes", n)
 	}
-	if !strings.Contains(resp.NonStream.Message, "http status 502") {
+	if !strings.Contains(resp.NonStream.Message, "HTTP 502") {
 		t.Fatalf("unexpected failure message %q", resp.NonStream.Message[:80])
 	}
 }
 
-func TestKeyGroupSelection(t *testing.T) {
-	var gotAuth string
+func TestConvertedModelIsTestedEndToEnd(t *testing.T) {
+	var gotPath string
+	var gotBody map[string]any
+	stream := false
 	f := newFixture(t, func(w http.ResponseWriter, r *http.Request) {
-		gotAuth = r.Header.Get("Authorization")
-		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"ok"}}]}`)
-	},
-		models.ChannelKey{ChannelKeyValue: "sk-default", ChannelKeyGroup: "Default"},
-		models.ChannelKey{ChannelKeyValue: "sk-backup", ChannelKeyGroup: "Backup"},
-	)
-
-	req := chatRequest()
-	req.KeyGroups = []string{"Backup"}
-	if _, err := f.svc.Test(context.Background(), "trace", f.channelID, req); err != nil {
-		t.Fatalf("Test: %v", err)
+		gotPath, gotBody = r.URL.Path, map[string]any{}
+		_ = json.NewDecoder(r.Body).Decode(&gotBody)
+		if gotBody["stream"] == true {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"pong\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+			return
+		}
+		if stream {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"pong"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`)
+	})
+	upstream := endpoint.TypeOpenAIChatCompletions
+	req := Request{ChannelModel: "gpt-test", EndpointType: endpoint.TypeAnthropicMessages, UpstreamType: &upstream, TestPrompt: "ping"}
+	for _, stream = range []bool{false, true} {
+		resp, err := f.svc.Test(context.Background(), "trace", f.channelID, req)
+		if err != nil {
+			t.Fatalf("Test: %v", err)
+		}
+		if gotPath != "/v1/chat/completions" || gotBody["model"] != "gpt-test" {
+			t.Fatalf("upstream got %s %v", gotPath, gotBody)
+		}
+		result := resp.NonStream
+		if stream {
+			result = resp.Stream
+		}
+		if !resp.Success || resp.UpstreamType != upstream || result.Content == nil || result.Content.Text != "pong" {
+			t.Fatalf("stream=%v unexpected result %+v content=%+v", stream, resp, result.Content)
+		}
 	}
-	if gotAuth != "Bearer sk-backup" {
-		t.Fatalf("expected backup key, got %q", gotAuth)
-	}
 
-	req.KeyGroups = []string{"Missing"}
-	_, err := f.svc.Test(context.Background(), "trace", f.channelID, req)
+	unsupported := endpoint.TypeOpenAIEmbeddings
+	req.UpstreamType = &unsupported
 	var inputErr *InputError
-	if !errors.As(err, &inputErr) || inputErr.Message != "no available keys for this model group" {
+	if _, err := f.svc.Test(context.Background(), "trace", f.channelID, req); !errors.As(err, &inputErr) {
 		t.Fatalf("expected input error, got %v", err)
 	}
 }

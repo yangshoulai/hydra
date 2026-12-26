@@ -12,16 +12,27 @@ import type {
   UpdateChannelRequest,
   ChannelListResponse,
   ChannelListParams,
-  CreateChannelKeyRequest,
-  ResetChannelKeyRequest,
+  AddChannelKeysResult,
+  UpdateChannelKeyRequest,
   ChannelHealthCheckResult,
-  SingleChannelKeyHealthResult,
+  ChannelKeyHealthResult,
   SyncResult,
   ApplySyncRequest,
   ApplySyncResponse,
   TestModelResponse,
   BalanceResult,
 } from '../types/channel'
+
+export interface TestModelOptions {
+  channelModel: string
+  model: string
+  endpointType: string
+  upstreamType?: string
+  testPrompt?: string
+  imageData?: string
+  imageSize?: string
+  imageQuality?: string
+}
 
 export const channelApi = {
   /**
@@ -67,22 +78,13 @@ export const channelApi = {
   },
 
   /**
-   * 添加渠道密钥
+   * 添加一个或多个渠道密钥，渠道内已存在的自动跳过
    */
-  async addChannelKey(data: CreateChannelKeyRequest): Promise<ChannelKey> {
-    const response = await apiClient.post<ChannelKey>('/admin/api/channel-keys', data)
-    return response.data
-  },
-
-  /**
-   * 批量添加渠道密钥
-   */
-  async batchAddChannelKeys(channelId: number, channelKeyValues: string[], remark?: string, channelKeyGroup?: string): Promise<any> {
-    const response = await apiClient.post('/admin/api/channel-keys/batch', {
+  async addKeys(channelId: number, values: string[], remark = ''): Promise<AddChannelKeysResult> {
+    const response = await apiClient.post<AddChannelKeysResult>('/admin/api/channel-keys', {
       channel_id: channelId,
-      channel_key_values: channelKeyValues,
-      remark: remark || '',
-      channel_key_group: channelKeyGroup || 'Default'
+      channel_key_values: values,
+      remark,
     })
     return response.data
   },
@@ -95,18 +97,10 @@ export const channelApi = {
   },
 
   /**
-   * 重置渠道密钥状态
+   * 修改渠道密钥的状态或备注
    */
-  async resetChannelKey(id: number, data?: ResetChannelKeyRequest): Promise<ChannelKey> {
-    const response = await apiClient.patch<ChannelKey>(`/admin/api/channel-keys/${id}`, data || {})
-    return response.data
-  },
-
-  /**
-   * 重置渠道密钥状态（启用/停用）
-   */
-  async resetChannelKeyStatus(id: number, status: 'active' | 'inactive'): Promise<ChannelKey> {
-    const response = await apiClient.patch<ChannelKey>(`/admin/api/channel-keys/${id}`, { status })
+  async updateKey(id: number, data: UpdateChannelKeyRequest): Promise<ChannelKey> {
+    const response = await apiClient.patch<ChannelKey>(`/admin/api/channel-keys/${id}`, data)
     return response.data
   },
 
@@ -123,8 +117,8 @@ export const channelApi = {
   /**
    * 测试单个渠道密钥的健康状态
    */
-  async testSingleChannelKey(channelKeyId: number): Promise<SingleChannelKeyHealthResult> {
-    const response = await apiClient.post<SingleChannelKeyHealthResult>(
+  async testSingleChannelKey(channelKeyId: number): Promise<ChannelKeyHealthResult> {
+    const response = await apiClient.post<ChannelKeyHealthResult>(
       `/admin/api/channel-keys/${channelKeyId}/test`
     )
     return response.data
@@ -135,37 +129,9 @@ export const channelApi = {
    */
   async syncModels(channelId: number): Promise<SyncResult> {
     const response = await apiClient.post<SyncResult>(
-      `/admin/api/channels/${channelId}/sync-models`
-    )
-    return response.data
-  },
-
-  /**
-   * 创建模型配置
-   */
-  async createModelConfig(
-    channelId: number,
-    model: string,
-    channelModel: string,
-    weight?: number,
-    endpointTypes?: string[],
-    keyGroups?: string[],
-    testPrompt?: string,
-    extra?: { priority?: number; protocol_map?: Record<string, string> },
-  ): Promise<ChannelModelConfig> {
-    const response = await apiClient.post<ChannelModelConfig>(
-      '/admin/api/channel-models',
-      {
-        channel_id: channelId,
-        model: model,
-        channel_model: channelModel,
-        weight: weight,
-        endpoint_types: endpointTypes || ['OpenAIChatCompletions'],
-        key_groups: keyGroups || ['Default'],
-        test_prompt: testPrompt || '',
-        priority: extra?.priority ?? 0,
-        protocol_map: extra?.protocol_map || {},
-      }
+      `/admin/api/channels/${channelId}/sync-models`,
+      null,
+      { timeout: 120_000 },
     )
     return response.data
   },
@@ -185,14 +151,7 @@ export const channelApi = {
   },
 
   /**
-   * 删除模型配置
-   */
-  async deleteModelConfig(id: number): Promise<void> {
-    await apiClient.delete(`/admin/api/channel-models/${id}`)
-  },
-
-  /**
-   * 应用模型同步
+   * 在一个事务内保存渠道的模型变更（新增 / 更新 / 删除）
    */
   async applySync(channelId: number, data: ApplySyncRequest): Promise<ApplySyncResponse> {
     const response = await apiClient.post<ApplySyncResponse>(
@@ -203,35 +162,22 @@ export const channelApi = {
   },
 
   /**
-   * 测试单个模型
+   * 测试单个模型；upstreamType 用于测试尚未保存的协议转换，空串表示不转换，不传则使用已保存的配置
    */
-  async testModel(
-    channelId: number,
-    channelModel: string,
-    model: string,
-    endpointType: string,
-    keyGroups?: string[],
-    options?: {
-      testPrompt?: string
-      imageData?: string
-      imageSize?: string
-      imageQuality?: string
-      clientHeaderProfileId?: string
-    }
-  ): Promise<TestModelResponse> {
+  async testModel(channelId: number, options: TestModelOptions): Promise<TestModelResponse> {
     const response = await apiClient.post<TestModelResponse>(
       `/admin/api/channels/${channelId}/test-model`,
       {
-        channel_model: channelModel,
-        model: model,
-        endpoint_type: endpointType,
-        key_groups: keyGroups || [],
-        test_prompt: options?.testPrompt || '',
-        image_data: options?.imageData || '',
-        image_size: options?.imageSize || '',
-        image_quality: options?.imageQuality || '',
-        client_header_profile_id: options?.clientHeaderProfileId || '',
-      }
+        channel_model: options.channelModel,
+        model: options.model,
+        endpoint_type: options.endpointType,
+        upstream_type: options.upstreamType,
+        test_prompt: options.testPrompt || '',
+        image_data: options.imageData || '',
+        image_size: options.imageSize || '',
+        image_quality: options.imageQuality || '',
+      },
+      { timeout: 660_000 },
     )
     return response.data
   },
@@ -272,15 +218,5 @@ export const channelApi = {
   async refreshBalance(channelId: number): Promise<BalanceResult[]> {
     const response = await apiClient.post<{ data: BalanceResult[] }>(`/admin/api/channels/${channelId}/balance/refresh`)
     return response.data.data
-  },
-
-  /**
-   * 切换渠道模型配置状态
-   */
-  async toggleChannelModelStatus(configId: number): Promise<ChannelModelConfig> {
-    const response = await apiClient.patch<ChannelModelConfig>(
-      `/admin/api/channel-models/${configId}/toggle-status`
-    )
-    return response.data
   }
 }

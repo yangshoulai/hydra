@@ -32,12 +32,12 @@ func TestConfigBundleRoundTripAndClone(t *testing.T) {
 	if err := src.Create(channel).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := src.Create(&models.ChannelKey{ChannelID: channel.ID, ChannelKeyValue: "sk-1", Status: "active", ChannelKeyGroup: "Default"}).Error; err != nil {
+	if err := src.Create(&models.ChannelKey{ChannelID: channel.ID, ChannelKeyValue: "sk-1", Status: "active"}).Error; err != nil {
 		t.Fatal(err)
 	}
 	cfgRepo := NewChannelModelConfigRepository(src)
 	if err := cfgRepo.Create(ctx, &models.ChannelModelConfig{ChannelID: channel.ID, Model: "m", ChannelModel: "up-m", Weight: 10, Priority: 5,
-		Status: "active", EndpointTypes: []string{endpoint.TypeAnthropicMessages}, KeyGroups: []string{"Default"},
+		Status: "active", EndpointTypes: []string{endpoint.TypeAnthropicMessages},
 		ProtocolMap: map[string]string{endpoint.TypeAnthropicMessages: endpoint.TypeOpenAIChatCompletions}}); err != nil {
 		t.Fatal(err)
 	}

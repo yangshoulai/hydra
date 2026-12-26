@@ -112,7 +112,9 @@ func (h *ConfigTransferHandler) BatchChannels(c *gin.Context) {
 	// 熔断器等内存状态只在事务提交后清理
 	if req.Action == "disable" {
 		for _, id := range req.IDs {
-			h.components.Services.CircuitManager.RemoveChannelBreakersAndKeys(id)
+			if channel, err := h.components.Repos.ChannelRepo.FindByID(c.Request.Context(), id); err == nil {
+				h.components.Services.CircuitManager.RemoveChannelBreakers(channel)
+			}
 		}
 	}
 	c.JSON(http.StatusOK, gin.H{"message": fmt.Sprintf("已更新 %d 个渠道", len(req.IDs))})

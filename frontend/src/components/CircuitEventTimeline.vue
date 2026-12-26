@@ -35,8 +35,9 @@
         :pagination="false"
         :single-line="false"
         :scroll-x="1080"
-        :locale="{ emptyText: loading ? '加载中...' : '暂无熔断事件' }"
-      />
+      >
+        <template #empty><table-empty :text="loading ? '加载中...' : '暂无熔断事件'" /></template>
+      </n-data-table>
       <div class="table-pagination">
         <n-pagination v-model:page="page" :page-size="pageSize" :item-count="total" @update:page="load" />
       </div>
@@ -45,6 +46,7 @@
 </template>
 
 <script setup lang="ts">
+import TableEmpty from '@/components/TableEmpty.vue'
 import { h, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { type DataTableColumns, NButton, NDataTable, NPagination, NSelect, NTag } from 'naive-ui'

@@ -46,7 +46,7 @@ func TestClassifyResponseErrorPreservesFullBodyForDebugLog(t *testing.T) {
 		Body:       io.NopCloser(strings.NewReader(body)),
 	}
 	service := &ProxyService{failureClassifier: NewFailureClassifier()}
-	service.classifyResponseErrorWithBody(resp, nil)
+	service.classifyResponseErrorWithBody(nil, resp, nil)
 	defer resp.Body.Close()
 	got, err := io.ReadAll(resp.Body)
 	if err != nil {

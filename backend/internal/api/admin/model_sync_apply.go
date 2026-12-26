@@ -27,14 +27,14 @@ import (
 func (h *ModelSyncHandler) ApplyChannelSync(c *gin.Context) {
 	id, err := strconv.ParseUint(c.Param("id"), 10, 32)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid channel id"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "渠道 ID 无效"})
 		return
 	}
 
 	var req modelsync.ApplyRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		h.logger.Warn("非法的渠道模型配置更新请求", slog.String("error", err.Error()))
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request format"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请求内容格式不正确"})
 		return
 	}
 
@@ -43,7 +43,7 @@ func (h *ModelSyncHandler) ApplyChannelSync(c *gin.Context) {
 		var applyErr *modelsync.ApplyError
 		switch {
 		case errors.Is(err, modelsync.ErrChannelNotFound):
-			c.JSON(http.StatusNotFound, gin.H{"error": "channel not found"})
+			c.JSON(http.StatusNotFound, gin.H{"error": "渠道不存在"})
 		case errors.As(err, &applyErr):
 			c.JSON(http.StatusBadRequest, gin.H{"error": applyErr.Message})
 		default:

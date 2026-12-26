@@ -42,7 +42,6 @@ func TestFindByModelMatchesEndpointTypeExactly(t *testing.T) {
 		ChannelID:       channel.ID,
 		ChannelKeyValue: "sk-test",
 		Status:          "active",
-		ChannelKeyGroup: "Default",
 	}); err != nil {
 		t.Fatalf("create key: %v", err)
 	}
@@ -54,7 +53,6 @@ func TestFindByModelMatchesEndpointTypeExactly(t *testing.T) {
 		Weight:        100,
 		Status:        "active",
 		EndpointTypes: models.EndpointTypes{endpoint.TypeOpenAIResponses + "Legacy"},
-		KeyGroups:     models.KeyGroups{"Default"},
 	}
 	exact := &models.ChannelModelConfig{
 		ChannelID:     channel.ID,
@@ -63,7 +61,6 @@ func TestFindByModelMatchesEndpointTypeExactly(t *testing.T) {
 		Weight:        100,
 		Status:        "active",
 		EndpointTypes: models.EndpointTypes{endpoint.TypeOpenAIResponses},
-		KeyGroups:     models.KeyGroups{"Default"},
 	}
 	if err := configRepo.Create(ctx, nearMiss); err != nil {
 		t.Fatalf("create near miss config: %v", err)

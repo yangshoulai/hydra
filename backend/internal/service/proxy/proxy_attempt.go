@@ -7,11 +7,13 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/yangshoulai/hydra/internal/endpoint"
 	"github.com/yangshoulai/hydra/internal/models"
+	"github.com/yangshoulai/hydra/internal/service/convert"
 	loggerutil "github.com/yangshoulai/hydra/internal/service/logger"
 	"github.com/yangshoulai/hydra/internal/service/metrics"
 )
@@ -45,12 +47,12 @@ func (ps *ProxyService) prepareRequest(c *gin.Context, ep endpoint.Endpoint, pro
 				slog.Int64("limit", maxBytesErr.Limit),
 				slog.String("error", err.Error()),
 			)
-			ps.responseForwarder.ForwardErrorResponse(c, http.StatusRequestEntityTooLarge, ErrRequestBodyTooLarge.Error(), traceID)
+			ps.responseForwarder.ForwardErrorResponse(c, http.StatusRequestEntityTooLarge, "request body too large", traceID)
 			ps.recordRequestMetrics(false, "", nil, 0, 0)
 			return ErrRequestBodyTooLarge
 		}
 		ps.logTraceDebug(traceID, "读取请求体失败", slog.String("error", err.Error()))
-		ps.responseForwarder.ForwardErrorResponse(c, http.StatusBadRequest, ErrReadRequestBodyFailed.Error(), traceID)
+		ps.responseForwarder.ForwardErrorResponse(c, http.StatusBadRequest, "failed to read request body", traceID)
 		ps.recordRequestMetrics(false, "", nil, 0, 0)
 		return ErrReadRequestBodyFailed
 	}
@@ -85,12 +87,12 @@ func (ps *ProxyService) prepareRequest(c *gin.Context, ep endpoint.Endpoint, pro
 			slog.String("model", model),
 			slog.String("error", err.Error()),
 		)
-		ps.responseForwarder.ForwardErrorResponse(c, http.StatusServiceUnavailable, "model unavailable", traceID)
+		ps.responseForwarder.ForwardErrorResponse(c, http.StatusServiceUnavailable, "failed to look up model availability", traceID)
 		ps.recordRequestMetrics(false, model, nil, 0, 0)
 		return err
 	}
 	if !supported {
-		ps.responseForwarder.ForwardErrorResponse(c, http.StatusNotFound, "model not found: "+model, traceID)
+		ps.responseForwarder.ForwardErrorResponse(c, http.StatusNotFound, "model not found or not enabled for this endpoint: "+model, traceID)
 		ps.recordRequestMetrics(false, model, nil, 0, 0)
 		return ErrModelNotFound
 	}
@@ -126,7 +128,11 @@ func (ps *ProxyService) attemptOnce(c *gin.Context, proxyCtx *ProxyContext, rout
 		ModelConfigID: routeResult.ModelConfigID,
 		Model:         routeResult.Model,
 		StartedAt:     proxyCtx.AttemptStartTime,
+
+		UpstreamEndpointType: routeResult.upstreamProtocol(proxyCtx.Endpoint.GetType()),
+		Route:                routeResult.Trace,
 	}
+	proxyCtx.UpstreamFailure = nil
 	proxyCtx.Attempts = append(proxyCtx.Attempts, attempt)
 	defer func() {
 		ps.finishSessionAttempt(proxyCtx, attempt)
@@ -165,8 +171,9 @@ func (ps *ProxyService) attemptOnce(c *gin.Context, proxyCtx *ProxyContext, rout
 
 	upstreamReq, _, buildErr := ps.requestBuilder.BuildProxyRequest(c, routeResult, proxyCtx.Endpoint)
 	if buildErr != nil {
-		ps.finalizeAttempt(attempt, nil, false, buildErr.Error())
-		return ps.retryOrFail(c, proxyCtx, routeResult, buildErr, FailureTypeHard, FailureScopeNone, "构建上游请求失败")
+		ps.markAttemptRetry(attempt, nil, FailureTypeSoft, FailureScopeNone, stageBuildRequest, buildErr.Error())
+		proxyCtx.UpstreamFailure = &upstreamFailure{Status: http.StatusBadRequest, Detail: endpoint.UpstreamErrorDetail{Message: buildErr.Error()}}
+		return ps.retryOrFail(c, proxyCtx, routeResult, buildErr, FailureTypeSoft, FailureScopeNone, stageBuildRequest)
 	}
 
 	// 采集上游请求信息（URL 和 header 始终采集；body 仅调试模式保留）
@@ -188,7 +195,11 @@ func (ps *ProxyService) attemptOnce(c *gin.Context, proxyCtx *ProxyContext, rout
 		}
 	}
 
-	upstreamResp, requestErr := ps.httpClient.DoWithProxy(upstreamReq, proxyCtx.TraceID, routeResult.Channel.UseProxy)
+	send := ps.httpClient.DoWithProxy
+	if proxyCtx.IsStreamRequest {
+		send = ps.httpClient.DoStreamWithProxy
+	}
+	upstreamResp, requestErr := send(upstreamReq, proxyCtx.TraceID, routeResult.Channel.UseProxy)
 
 	// 客户端主动断开：不记熔断、不重试、不计失败指标
 	if isClientCancelled(c, requestErr) {
@@ -208,16 +219,14 @@ func (ps *ProxyService) attemptOnce(c *gin.Context, proxyCtx *ProxyContext, rout
 		return false, ps.finishTotalBudgetExceeded(c, proxyCtx, routeResult, attempt, requestErr)
 	}
 
-	failureType, failureScope, errMsg := ps.classifyResponseErrorWithBody(upstreamResp, requestErr)
+	failureType, failureScope, errMsg := ps.classifyResponseErrorWithBody(proxyCtx, upstreamResp, requestErr)
 	if failureType != FailureTypeNone {
 		// 失败分支：调试模式下读完 body 再走 drain；非调试直接 drain
 		ps.applyUpstreamRetryAfter(proxyCtx, routeResult, upstreamResp, errMsg)
 		ps.captureUpstreamResponse(attempt, upstreamResp, proxyCtx.DebugMode)
 		drainAndCloseBody(upstreamResp)
-		attempt.FailureType = failureType
-		attempt.FailureScope = failureScope
-		ps.finalizeAttempt(attempt, upstreamResp, false, errMsg)
-		return ps.retryOrFail(c, proxyCtx, routeResult, NewUpstreamCallError(errMsg), failureType, failureScope, "上游调用失败")
+		ps.markAttemptRetry(attempt, upstreamResp, failureType, failureScope, stageUpstreamCall, errMsg)
+		return ps.retryOrFail(c, proxyCtx, routeResult, NewUpstreamCallError(errMsg), failureType, failureScope, stageUpstreamCall)
 	}
 
 	// 成功拿到上游响应：先快照头和状态码，body 在 handle* 内采集
@@ -307,7 +316,8 @@ func (ps *ProxyService) captureUpstreamResponse(attempt *AttemptRecord, resp *ht
 
 // classifyResponseErrorWithBody 在 HTTP 错误分支读取一小段响应体用于 401/403 精细分类，
 // 并把 body 放回 resp，保证后续调试采集或 drain 逻辑仍能统一处理。
-func (ps *ProxyService) classifyResponseErrorWithBody(resp *http.Response, networkErr error) (FailureType, FailureScope, string) {
+// 同时把上游错误记入 proxyCtx，重试耗尽后据此向客户端返回有意义的错误。
+func (ps *ProxyService) classifyResponseErrorWithBody(proxyCtx *ProxyContext, resp *http.Response, networkErr error) (FailureType, FailureScope, string) {
 	if networkErr != nil || resp == nil {
 		return ps.failureClassifier.ClassifyResponseError(resp, networkErr)
 	}
@@ -321,7 +331,15 @@ func (ps *ProxyService) classifyResponseErrorWithBody(resp *http.Response, netwo
 		body, _ = io.ReadAll(io.LimitReader(resp.Body, maxClassifyBodyBytes))
 		resp.Body = &prefixedReadCloser{Reader: io.MultiReader(bytes.NewReader(body), resp.Body), Closer: resp.Body}
 	}
-	return ps.failureClassifier.ClassifyHTTPErrorWithBody(resp.StatusCode, body, resp.Header.Get("Content-Type"))
+	failureType, failureScope, reason := ps.failureClassifier.ClassifyHTTPErrorWithBody(resp.StatusCode, body, resp.Header.Get("Content-Type"))
+	detail, ok := endpoint.ParseUpstreamError(body)
+	if proxyCtx != nil {
+		proxyCtx.UpstreamFailure = &upstreamFailure{Status: resp.StatusCode, Detail: detail, RetryAfter: resp.Header.Get("Retry-After")}
+	}
+	if ok && detail.Message != "" {
+		reason += "：" + detail.Message
+	}
+	return failureType, failureScope, reason
 }
 
 type prefixedReadCloser struct {
@@ -376,6 +394,14 @@ func (ps *ProxyService) handleStreamUpstream(
 ) error {
 	attempt := proxyCtx.CurrentAttempt()
 
+	// 请求流式但上游返回了完整 JSON 或网页：按非流式处理，才能识别其中的错误并完成协议转换
+	contentType := strings.ToLower(upstreamResp.Header.Get("Content-Type"))
+	if strings.HasPrefix(contentType, "application/json") || strings.HasPrefix(contentType, "text/html") {
+		body, readErr := readResponseBody(upstreamResp.Body, ps.getMaxResponseBytes())
+		_ = upstreamResp.Body.Close()
+		return ps.finishNonStreamBody(c, proxyCtx, routeResult, upstreamResp, body, readErr)
+	}
+
 	// 未进入 forwarder 的错误路径统一在此兜底关闭 upstream 连接
 	forwardStarted := false
 	defer func() {
@@ -409,37 +435,29 @@ func (ps *ProxyService) handleStreamUpstream(
 		ps.getStreamKeepaliveInterval(),
 		ps.getStreamIdleTimeout(),
 	)
+	if forwardResult != nil {
+		proxyCtx.StreamIsSSE, proxyCtx.StreamMidEvent = forwardResult.IsSSE, forwardResult.MidEvent
+	}
 	if forwardResult != nil && forwardResult.StreamChunks > 0 && forwardResult.ResponseCommitted {
 		first := forwardStartedAt.Sub(proxyCtx.StartTime).Milliseconds() + int64(forwardResult.FirstChunkMS)
 		proxyCtx.FirstContentMS = &first
 	}
-	if emptyErr, ok := forwardErr.(*EmptySSEBodyError); ok {
-		ps.markAttemptRetry(attempt, upstreamResp, FailureTypeSoft, FailureScopeModelConfig, stageStreamForward, emptyErr.Error())
-		return NewRetryableProxyError(emptyErr, FailureTypeSoft, FailureScopeModelConfig, "空流式响应")
-	}
 	if forwardErr != nil {
-		// ForwardStreamResponse may already have written bytes when an upstream
-		// read fails or the client disconnects. Persist that tail before taking
-		// the failure path so debug details do not falsely show a 0 B response.
+		// 失败前可能已经写出部分字节，调试模式下保留这段尾部报文
 		ps.captureStreamForwardDebugResponse(proxyCtx, attempt, forwardResult)
 		if ps.isTotalBudgetExceeded(c, proxyCtx, forwardErr) {
 			ps.finalizeAttempt(attempt, upstreamResp, false, ErrRequestTotalTimeout.Error())
 			return ps.finishTotalBudgetExceeded(c, proxyCtx, routeResult, attempt, forwardErr)
 		}
-		if errors.Is(forwardErr, ErrUpstreamStreamIdle) && forwardResult != nil && !forwardResult.ResponseCommitted {
-			ps.markAttemptRetry(attempt, upstreamResp, FailureTypeSoft, FailureScopeModelConfig, stageStreamForward, forwardErr.Error())
-			return NewRetryableProxyError(forwardErr, FailureTypeSoft, FailureScopeModelConfig, "流式首包超时")
-		}
-		if isClientCancelled(c, forwardErr) {
+		if isClientCancelled(c, forwardErr) || errors.Is(forwardErr, ErrClientWrite) {
 			ps.finalizeAttempt(attempt, upstreamResp, false, "client cancelled")
 			return ps.markClientCancelled(c, proxyCtx, forwardErr)
 		}
-		ps.logTraceDebug(proxyCtx.TraceID, "流式转发失败", slog.String("error", forwardErr.Error()))
-		proxyCtx.LastError = forwardErr
-		proxyCtx.LastFailureStage = stageStreamForward
-		ps.finalizeAttempt(attempt, upstreamResp, false, forwardErr.Error())
-		ps.recordRequestMetrics(false, proxyCtx.Model, routeResult, 0, 0)
-		return forwardErr
+		if forwardResult == nil || !forwardResult.ResponseCommitted {
+			ps.markAttemptRetry(attempt, upstreamResp, FailureTypeSoft, FailureScopeModelConfig, stageStreamForward, forwardErr.Error())
+			return NewRetryableProxyError(forwardErr, FailureTypeSoft, FailureScopeModelConfig, stageStreamForward)
+		}
+		return ps.finishInterruptedStream(c, proxyCtx, routeResult, attempt, upstreamResp, forwardErr)
 	}
 	if forwardResult == nil {
 		ps.markAttemptRetry(attempt, upstreamResp, FailureTypeSoft, FailureScopeNone, stageStreamForward, ErrEmptyResponse.Error())
@@ -465,6 +483,26 @@ func (ps *ProxyService) handleStreamUpstream(
 		slog.Int64("completion_tokens", completionTokens),
 	)
 	return nil
+}
+
+// finishInterruptedStream 处理已向客户端输出内容后的中断：无法重试，
+// 写出协议对应的错误事件让客户端识别失败，并计入熔断统计。
+func (ps *ProxyService) finishInterruptedStream(
+	c *gin.Context, proxyCtx *ProxyContext, routeResult *RouteResult,
+	attempt *AttemptRecord, upstreamResp *http.Response, cause error,
+) error {
+	ps.recordFailure(routeResult, FailureTypeSoft, FailureScopeModelConfig, cause.Error(), proxyCtx.TraceID)
+	ps.markAttemptRetry(attempt, upstreamResp, FailureTypeSoft, FailureScopeModelConfig, stageStreamInterrupted, cause.Error())
+	proxyCtx.LastError = cause
+	proxyCtx.LastFailureType = FailureTypeSoft
+	proxyCtx.LastFailureScope = FailureScopeModelConfig
+	proxyCtx.LastFailureStage = stageStreamInterrupted
+	ps.recordRequestMetrics(false, proxyCtx.Model, routeResult, 0, 0)
+	var forwarded *forwardedStreamError
+	if !errors.As(cause, &forwarded) { // 上游自己的错误事件已经转发，不再重复追加
+		ps.writeStreamError(c, proxyCtx, "upstream stream interrupted: "+publicErrorMessage(cause))
+	}
+	return cause
 }
 
 // captureStreamForwardDebugResponse keeps the client-visible tail for both
@@ -496,81 +534,10 @@ func (ps *ProxyService) handleNonStreamUpstream(
 	routeResult *RouteResult,
 	upstreamResp *http.Response,
 ) error {
-	attempt := proxyCtx.CurrentAttempt()
 	defer func() { _ = upstreamResp.Body.Close() }()
 
 	body, readErr := readResponseBody(upstreamResp.Body, ps.getMaxResponseBytes())
-	ps.captureAttemptUsage(proxyCtx, attempt, routeResult, body)
-	if readErr != nil {
-		if ps.isTotalBudgetExceeded(c, proxyCtx, readErr) {
-			ps.finalizeAttempt(attempt, upstreamResp, false, ErrRequestTotalTimeout.Error())
-			return ps.finishTotalBudgetExceeded(c, proxyCtx, routeResult, attempt, readErr)
-		}
-		if isClientCancelled(c, readErr) {
-			ps.finalizeAttempt(attempt, upstreamResp, false, "client cancelled")
-			return ps.markClientCancelled(c, proxyCtx, readErr)
-		}
-		ps.markAttemptRetry(attempt, upstreamResp, FailureTypeSoft, FailureScopeModelConfig, stageNonStreamRead, readErr.Error())
-		return NewRetryableProxyError(readErr, FailureTypeSoft, FailureScopeModelConfig, "读取非流式响应失败")
-	}
-
-	// body 拿到即为原始上游响应，attach 到 attempt（仅调试模式保留）
-	if attempt != nil {
-		attempt.UpstreamResponseBodySize = int64(len(body))
-	}
-	if attempt != nil && proxyCtx.DebugMode {
-		attempt.UpstreamResponseBody = append([]byte(nil), body...)
-	}
-
-	body, convertErr := ps.convertNonStreamBody(proxyCtx, routeResult, upstreamResp, body)
-	if convertErr != nil {
-		ps.markAttemptRetry(attempt, upstreamResp, FailureTypeSoft, FailureScopeModelConfig, stageNonStreamForward, convertErr.Error())
-		return NewRetryableProxyError(convertErr, FailureTypeSoft, FailureScopeModelConfig, "协议转换失败")
-	}
-
-	responseReadyAt := time.Now()
-	forwardResult, forwardErr := ps.responseForwarder.ForwardNonStreamResponse(
-		c, upstreamResp, body, routeResult.ChannelModel, routeResult.Model, proxyCtx.TraceID,
-	)
-	if forwardErr != nil {
-		if ps.isTotalBudgetExceeded(c, proxyCtx, forwardErr) {
-			ps.finalizeAttempt(attempt, upstreamResp, false, ErrRequestTotalTimeout.Error())
-			return ps.finishTotalBudgetExceeded(c, proxyCtx, routeResult, attempt, forwardErr)
-		}
-		if isClientCancelled(c, forwardErr) {
-			ps.finalizeAttempt(attempt, upstreamResp, false, "client cancelled")
-			return ps.markClientCancelled(c, proxyCtx, forwardErr)
-		}
-		ps.logTraceDebug(proxyCtx.TraceID, "响应转发失败", slog.String("error", forwardErr.Error()))
-		proxyCtx.LastError = forwardErr
-		proxyCtx.LastFailureStage = stageNonStreamForward
-		ps.finalizeAttempt(attempt, upstreamResp, false, forwardErr.Error())
-		ps.recordRequestMetrics(false, proxyCtx.Model, routeResult, 0, 0)
-		return forwardErr
-	}
-	if forwardResult == nil {
-		ps.markAttemptRetry(attempt, upstreamResp, FailureTypeSoft, FailureScopeNone, stageNonStreamForward, ErrEmptyResponse.Error())
-		return NewRetryableProxyError(ErrEmptyResponse, FailureTypeSoft, FailureScopeNone, "非流式响应为空")
-	}
-
-	if len(body) > 0 {
-		first := responseReadyAt.Sub(proxyCtx.StartTime).Milliseconds()
-		proxyCtx.FirstContentMS = &first
-	}
-	// 成功：客户端响应 body 是 forwarder 可能做了模型名替换后的版本
-	if proxyCtx.DebugMode {
-		proxyCtx.ResponseBody = []byte(forwardResult.ResponseBody)
-	}
-	ps.finalizeAttempt(attempt, upstreamResp, true, "")
-
-	promptTokens, completionTokens := ps.recordAttemptSuccess(c, proxyCtx, routeResult, forwardResult.ResponseBody, false)
-	ps.logTraceInfo(proxyCtx.TraceID, "上游响应处理完成（非流式）",
-		slog.Int("attempt", attemptNumber(attempt)),
-		slog.Duration("duration", time.Since(proxyCtx.AttemptStartTime)),
-		slog.Int64("prompt_tokens", promptTokens),
-		slog.Int64("completion_tokens", completionTokens),
-	)
-	return nil
+	return ps.finishNonStreamBody(c, proxyCtx, routeResult, upstreamResp, body, readErr)
 }
 
 // markAttemptRetry 失败分支的 attempt 收尾（可重试错误使用）
@@ -656,7 +623,7 @@ func (ps *ProxyService) tryScheduleRetry(
 	)
 
 	if !ps.retryCoordinator.ShouldRetry(proxyCtx) {
-		ps.responseForwarder.ForwardErrorResponse(c, http.StatusBadGateway, ErrAllUpstreamAttemptsFailed.Error(), proxyCtx.TraceID)
+		ps.writeFinalFailure(c, proxyCtx)
 		ps.recordRequestMetrics(false, routeResult.Model, routeResult, 0, 0)
 		return false, nil
 	}
@@ -735,15 +702,9 @@ func (ps *ProxyService) finishTotalBudgetExceeded(
 	ps.recordRequestMetrics(false, modelName, routeResult, 0, 0)
 
 	if c != nil {
-		if proxyCtx.ResponseStatusLocked || c.Writer.Written() {
-			if responseBody, writeErr := ps.responseForwarder.ForwardLockedErrorBody(c, ErrRequestTotalTimeout.Error(), proxyCtx.TraceID); writeErr == nil {
-				if proxyCtx.DebugMode {
-					proxyCtx.ResponseBody = []byte(responseBody)
-				}
-			}
-		} else {
-			ps.responseForwarder.ForwardErrorResponse(c, http.StatusGatewayTimeout, ErrRequestTotalTimeout.Error(), proxyCtx.TraceID)
-		}
+		ps.writeClientError(c, proxyCtx, endpoint.ClientError{
+			Status: http.StatusGatewayTimeout, Message: ErrRequestTotalTimeout.Error(), Type: "timeout_error",
+		})
 	}
 
 	ps.logTraceInfo(proxyCtx.TraceID, "请求总预算耗尽",
@@ -851,20 +812,6 @@ func (ps *ProxyService) recordRequestMetrics(success bool, modelName string, rou
 	ps.runtimeMetrics.Record(event)
 }
 
-func (ps *ProxyService) recordTokenUsageAsync(routeResult *RouteResult, accessTokenID uint, promptTokens, completionTokens int64, traceID string) {
-	if promptTokens == 0 && completionTokens == 0 {
-		return
-	}
-	ps.tokenUsageRecorder.Record(tokenUsageEvent{
-		modelConfigID:    routeResult.ModelConfigID,
-		keyID:            routeResult.Key.ID,
-		accessTokenID:    accessTokenID,
-		promptTokens:     promptTokens,
-		completionTokens: completionTokens,
-		traceID:          traceID,
-	})
-}
-
 func (ps *ProxyService) captureAttemptUsage(proxyCtx *ProxyContext, attempt *AttemptRecord, routeResult *RouteResult, body []byte) {
 	if attempt == nil {
 		return
@@ -890,13 +837,29 @@ func (ps *ProxyService) applyUpstreamRetryAfter(proxyCtx *ProxyContext, routeRes
 	ps.circuitManager.BlockKeyUntil(routeResult.Key.ID, routeResult.Channel.ID, routeResult.Channel.Name, time.Now().Add(wait), reason, proxyCtx.TraceID)
 }
 
-// convertNonStreamBody 需要协议转换时把上游 2xx 响应体转换为客户端协议。
+var errUpstreamHTML = &convert.UpstreamError{Type: "api_error", Message: "upstream returned an HTML page instead of an API response"}
+
+// isHTMLResponse 上游以 200 返回网页（接口地址填错、登录页、CDN 拦截页），不能当作正常结果转发
+func isHTMLResponse(resp *http.Response, body []byte) bool {
+	if resp == nil || resp.StatusCode < 200 || resp.StatusCode >= 300 || !strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/html") {
+		return false
+	}
+	return bytes.HasPrefix(bytes.TrimSpace(body), []byte("<"))
+}
+
+// convertNonStreamBody 识别 2xx 响应中的错误对象，并在需要时把响应体转换为客户端协议。
 func (ps *ProxyService) convertNonStreamBody(proxyCtx *ProxyContext, routeResult *RouteResult, resp *http.Response, body []byte) ([]byte, error) {
+	if isHTMLResponse(resp, body) {
+		return body, errUpstreamHTML
+	}
+	if detail, isError := endpoint.ErrorInSuccessBody(body); isError {
+		return body, &convert.UpstreamError{Type: detail.Type, Message: detail.Message}
+	}
 	converter, ok := routeResult.converterFor(proxyCtx.Endpoint.GetType())
 	if !ok || resp == nil || resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return body, nil
 	}
-	converted, err := converter.ConvertResponse(body, routeResult.Model)
+	converted, err := converter.ConvertResponse(body, routeResult.Model, proxyCtx.RequestBody)
 	if err != nil {
 		return body, err
 	}

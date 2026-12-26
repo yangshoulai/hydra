@@ -5,6 +5,7 @@ import (
 	"strconv"
 
 	"github.com/gin-gonic/gin"
+	"github.com/yangshoulai/hydra/internal/endpoint"
 	"github.com/yangshoulai/hydra/internal/models"
 	"github.com/yangshoulai/hydra/internal/service/quota"
 )
@@ -13,7 +14,7 @@ import (
 const AccessTokenContextKey = "access_token"
 
 // QuotaGuard 按令牌的预算、RPM/TPM 与并发上限拦截请求；
-// 拒绝时返回 OpenAI 风格的 429 错误，便于 SDK 识别。
+// 拒绝时按客户端协议返回 429 错误，便于 SDK 识别。
 func QuotaGuard(manager *quota.Manager) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if manager == nil || c.Request.Method != http.MethodPost {
@@ -31,12 +32,9 @@ func QuotaGuard(manager *quota.Manager) gin.HandlerFunc {
 			if rejection.Code == "insufficient_quota" {
 				errType = "insufficient_quota"
 			}
-			c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{"error": gin.H{
-				"message":  rejection.Message,
-				"type":     errType,
-				"code":     rejection.Code,
-				"trace_id": GetTraceID(c),
-			}})
+			endpoint.AbortWithClientError(c, endpoint.ClientError{
+				Status: http.StatusTooManyRequests, Message: rejection.Message, Type: errType, Code: rejection.Code, TraceID: GetTraceID(c),
+			})
 			return
 		}
 		defer release()

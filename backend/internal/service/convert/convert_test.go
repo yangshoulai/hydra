@@ -28,7 +28,7 @@ func TestMessagesToChatRequest(t *testing.T) {
 	],
 	"tools":[{"name":"get","description":"d","input_schema":{"type":"object"}}],
 	"tool_choice":{"type":"any"}}`
-	out, err := conv.ConvertRequest([]byte(in))
+	out, err := conv.ConvertRequest([]byte(in), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +53,7 @@ func TestChatToMessagesResponse(t *testing.T) {
 	conv, _ := Get(endpoint.TypeAnthropicMessages, endpoint.TypeOpenAIChatCompletions)
 	in := `{"id":"chatcmpl-1","model":"gpt","choices":[{"message":{"role":"assistant","content":"ok","tool_calls":[{"id":"c1","type":"function","function":{"name":"f","arguments":"{\"a\":2}"}}]},"finish_reason":"tool_calls"}],
 	"usage":{"prompt_tokens":10,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":4}}}`
-	out, err := conv.ConvertResponse([]byte(in), "claude-x")
+	out, err := conv.ConvertResponse([]byte(in), "claude-x", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,12 +116,12 @@ func TestChatToMessagesRequest(t *testing.T) {
 	 {"role":"user","content":"next"}
 	],
 	"tools":[{"type":"function","function":{"name":"f","parameters":{"type":"object"}}}],"tool_choice":"auto"}`
-	out, err := conv.ConvertRequest([]byte(in))
+	out, err := conv.ConvertRequest([]byte(in), "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	got := mustJSON(t, out)
-	if got["system"] != "sys" || got["max_tokens"].(float64) <= 2048 || got["temperature"] != nil {
+	if got["system"].([]any)[0].(map[string]any)["text"] != "sys" || got["max_tokens"].(float64) != 8192 || got["thinking"] != nil {
 		t.Fatalf("system/max_tokens/thinking handling wrong: %s", out)
 	}
 	msgs := got["messages"].([]any)
@@ -142,7 +142,7 @@ func TestMessagesToChatResponseAndStream(t *testing.T) {
 	conv, _ := Get(endpoint.TypeOpenAIChatCompletions, endpoint.TypeAnthropicMessages)
 	resp := `{"id":"msg_1","model":"claude","content":[{"type":"thinking","thinking":"hmm"},{"type":"text","text":"hi"}],"stop_reason":"max_tokens",
 	"usage":{"input_tokens":5,"cache_read_input_tokens":10,"output_tokens":2}}`
-	out, err := conv.ConvertResponse([]byte(resp), "gpt-x")
+	out, err := conv.ConvertResponse([]byte(resp), "gpt-x", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

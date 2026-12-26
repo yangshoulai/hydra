@@ -230,10 +230,6 @@ func (s *SettingService) SetManyWithExpected(ctx context.Context, patch, expecte
 	for k, v := range patch {
 		values[k] = v
 	}
-	if v, ok := values[models.SettingLogDebugEnabled]; ok {
-		enabled, _ := strconv.ParseBool(v)
-		values[models.SettingLogAddSource] = strconv.FormatBool(enabled)
-	}
 	if err := s.ValidateSettingsPatch(ctx, values); err != nil {
 		return err
 	}
@@ -288,70 +284,17 @@ func (s *SettingService) SetManyWithExpected(ctx context.Context, patch, expecte
 	return nil
 }
 
-// getDefaultCategory 根据配置键推导通知分类
+// getDefaultCategory 根据配置键的前缀推导通知分类
 func (s *SettingService) getDefaultCategory(key string) string {
-	switch {
-	case key == models.SettingServerPort ||
-		key == models.SettingServerReadTimeout ||
-		key == models.SettingServerWriteTimeout ||
-		key == models.SettingServerMaxHeaderBytes:
-		return "server"
-	case key == models.SettingSecurityJWTSecret:
-		return "security"
-	case key == models.SettingCircuitBreakerFailureThreshold ||
-		key == models.SettingCircuitBreakerCoolingDuration:
-		return "circuit_breaker"
-	case key == models.SettingLogRetentionDays ||
-		key == models.SettingLogDebugEnabled ||
-		key == models.SettingLogFormat ||
-		key == models.SettingLogAddSource ||
-		key == models.SettingLogFileEnabled ||
-		key == models.SettingLogFileMaxSize ||
-		key == models.SettingLogFileMaxBackups ||
-		key == models.SettingLogFileMaxAge ||
-		key == models.SettingLogFileCompress:
-		return "logging"
-	case key == models.SettingProxySessionAffinityEnabled || key == models.SettingProxySessionAffinityTTL || key == models.SettingProxyRequestTimeout ||
-		key == models.SettingProxyTotalTimeout ||
-		key == models.SettingProxyUpstreamHeaderTimeout ||
-		key == models.SettingProxyStreamIdleTimeout ||
-		key == models.SettingProxyKeepaliveInterval ||
-		key == models.SettingProxyNonStreamKeepaliveEnabled ||
-		key == models.SettingProxyNonStreamKeepaliveDelay ||
-		key == models.SettingProxyNonStreamKeepaliveInterval ||
-		key == models.SettingProxyNetworkURL ||
-		key == models.SettingProxyMaxRetry ||
-		key == models.SettingProxyLoadBalanceStrategy ||
-		key == models.SettingProxyMaxBodyBytes ||
-		key == models.SettingProxyMaxResponseBytes ||
-		key == models.SettingProxyRateLimitEnabled ||
-		key == models.SettingProxyRateLimitGlobalRPS ||
-		key == models.SettingProxyRateLimitGlobalBurst ||
-		key == models.SettingProxyRateLimitTokenRPS ||
-		key == models.SettingProxyRateLimitTokenBurst:
-		return "proxy"
-	case key == models.SettingModelTestPrompt ||
-		key == models.SettingModelTestUserAgent ||
-		key == models.SettingModelTestClientHeaderProfiles:
-		return "model_test"
-	case key == models.SettingModelCatalogAutoSync ||
-		key == models.SettingModelCatalogSyncInterval ||
-		key == models.SettingModelCatalogSourceURL:
-		return "model_catalog"
-	case key == models.SettingMetricsEnabled || key == models.SettingMetricsToken:
-		return "metrics"
-	case key == models.SettingNotificationEnabled ||
-		key == models.SettingNotificationChannel ||
-		key == models.SettingNotificationEvents ||
-		key == models.SettingNotificationTelegramBotToken ||
-		key == models.SettingNotificationTelegramChatID ||
-		key == models.SettingNotificationWebhookURL ||
-		key == models.SettingNotificationWebhookFormat ||
-		key == models.SettingNotificationWebhookSecret:
-		return "notification"
-	default:
-		return "unknown"
+	for _, category := range []string{"server", "security", "circuit_breaker", "proxy", "model_test", "model_catalog", "metrics", "notification"} {
+		if strings.HasPrefix(key, category+"_") {
+			return category
+		}
 	}
+	if strings.HasPrefix(key, "log_") {
+		return "logging"
+	}
+	return "unknown"
 }
 
 // GetCircuitBreakerConfig 获取熔断器配置
@@ -362,89 +305,43 @@ func (s *SettingService) GetCircuitBreakerConfig(ctx context.Context) (failureTh
 	return
 }
 
-// GetProxyConfig 获取代理配置（超时/网络代理/重试/历史负载策略）
-func (s *SettingService) GetProxyConfig(ctx context.Context) (requestTimeout time.Duration, totalTimeout time.Duration, upstreamHeaderTimeout time.Duration, streamIdleTimeout time.Duration, keepaliveInterval time.Duration, networkProxyURL string, maxRetry int, loadBalanceStrategy string) {
-	ctx = s.Snapshot(ctx)
-	requestTimeoutSeconds := s.GetInt(ctx, models.SettingProxyRequestTimeout, 0)
-	if requestTimeoutSeconds < 0 {
-		requestTimeoutSeconds = 0
-	}
-	requestTimeout = time.Duration(requestTimeoutSeconds) * time.Second
-
-	totalTimeoutSeconds := s.GetInt(ctx, models.SettingProxyTotalTimeout, models.DefaultProxyTotalTimeoutSeconds)
-	if totalTimeoutSeconds < 0 {
-		totalTimeoutSeconds = 0
-	}
-	if totalTimeoutSeconds > 3600 {
-		totalTimeoutSeconds = 3600
-	}
-	totalTimeout = time.Duration(totalTimeoutSeconds) * time.Second
-
-	upstreamHeaderTimeoutSeconds := s.GetInt(ctx, models.SettingProxyUpstreamHeaderTimeout, models.DefaultProxyUpstreamHeaderTimeoutSeconds)
-	if upstreamHeaderTimeoutSeconds < 0 {
-		upstreamHeaderTimeoutSeconds = 0
-	}
-	if upstreamHeaderTimeoutSeconds > 3600 {
-		upstreamHeaderTimeoutSeconds = 3600
-	}
-	upstreamHeaderTimeout = time.Duration(upstreamHeaderTimeoutSeconds) * time.Second
-
-	streamIdleTimeoutSeconds := s.GetInt(ctx, models.SettingProxyStreamIdleTimeout, models.DefaultProxyStreamIdleTimeoutSeconds)
-	if streamIdleTimeoutSeconds < 0 {
-		streamIdleTimeoutSeconds = 0
-	}
-	if streamIdleTimeoutSeconds > 3600 {
-		streamIdleTimeoutSeconds = 3600
-	}
-	streamIdleTimeout = time.Duration(streamIdleTimeoutSeconds) * time.Second
-
-	keepaliveSeconds := s.GetInt(ctx, models.SettingProxyKeepaliveInterval, 0)
-	if keepaliveSeconds < 0 {
-		keepaliveSeconds = 0
-	}
-	if keepaliveSeconds > 120 {
-		keepaliveSeconds = 120
-	}
-	keepaliveInterval = time.Duration(keepaliveSeconds) * time.Second
-
-	networkProxyURL = s.GetString(ctx, models.SettingProxyNetworkURL, "")
-	maxRetry = s.GetInt(ctx, models.SettingProxyMaxRetry, 3)
-	if maxRetry < 0 {
-		maxRetry = 0
-	}
-	if maxRetry > 10 {
-		maxRetry = 10
-	}
-	loadBalanceStrategy = normalizeProxyLoadBalanceStrategy(
-		s.GetString(ctx, models.SettingProxyLoadBalanceStrategy, models.ProxyLoadBalanceStrategyWeightedRandom),
-	)
-	return
+// ProxyConfig 代理转发配置；时长为 0 表示不限制或关闭
+type ProxyConfig struct {
+	TotalTimeout          time.Duration // 含重试的总预算
+	UpstreamHeaderTimeout time.Duration
+	StreamIdleTimeout     time.Duration
+	KeepaliveInterval     time.Duration // 流式保活间隔
+	NetworkProxyURL       string
+	MaxRetry              int
+	MaxResponseBytes      int64
+	NonStreamKeepalive    NonStreamKeepaliveConfig
 }
 
-// GetNonStreamKeepaliveConfig 获取非流式响应保活配置。
-// 非流式保活通过写出 JSON whitespace 维持下游连接，默认关闭。
-func (s *SettingService) GetNonStreamKeepaliveConfig(ctx context.Context) NonStreamKeepaliveConfig {
+// 非流式保活的固定节奏：早于常见反向代理的 100 秒空闲断开，又不影响绝大多数请求的真实状态码
+const (
+	nonStreamKeepaliveFirstDelay = 80 * time.Second
+	nonStreamKeepaliveInterval   = 30 * time.Second
+)
+
+// GetProxyConfig 获取代理转发配置
+func (s *SettingService) GetProxyConfig(ctx context.Context) ProxyConfig {
 	ctx = s.Snapshot(ctx)
-	firstDelaySeconds := s.GetInt(ctx, models.SettingProxyNonStreamKeepaliveDelay, models.DefaultProxyNonStreamKeepaliveDelaySeconds)
-	if firstDelaySeconds < 0 {
-		firstDelaySeconds = 0
+	seconds := func(key string, defaultValue, maxValue int) time.Duration {
+		return time.Duration(min(max(s.GetInt(ctx, key, defaultValue), 0), maxValue)) * time.Second
 	}
-	if firstDelaySeconds > 120 {
-		firstDelaySeconds = 120
-	}
-
-	intervalSeconds := s.GetInt(ctx, models.SettingProxyNonStreamKeepaliveInterval, models.DefaultProxyNonStreamKeepaliveIntervalSeconds)
-	if intervalSeconds < 0 {
-		intervalSeconds = 0
-	}
-	if intervalSeconds > 120 {
-		intervalSeconds = 120
-	}
-
-	return NonStreamKeepaliveConfig{
-		Enabled:    s.GetBool(ctx, models.SettingProxyNonStreamKeepaliveEnabled, false),
-		FirstDelay: time.Duration(firstDelaySeconds) * time.Second,
-		Interval:   time.Duration(intervalSeconds) * time.Second,
+	return ProxyConfig{
+		TotalTimeout:          seconds(models.SettingProxyTotalTimeout, models.DefaultProxyTotalTimeoutSeconds, 3600),
+		UpstreamHeaderTimeout: seconds(models.SettingProxyUpstreamHeaderTimeout, models.DefaultProxyUpstreamHeaderTimeoutSeconds, 3600),
+		StreamIdleTimeout:     seconds(models.SettingProxyStreamIdleTimeout, models.DefaultProxyStreamIdleTimeoutSeconds, 3600),
+		KeepaliveInterval:     seconds(models.SettingProxyKeepaliveInterval, models.DefaultProxyKeepaliveSeconds, 120),
+		NetworkProxyURL:       s.GetString(ctx, models.SettingProxyNetworkURL, ""),
+		MaxRetry:              min(max(s.GetInt(ctx, models.SettingProxyMaxRetry, 3), 0), 10),
+		MaxResponseBytes:      s.GetProxyMaxResponseBytes(ctx),
+		NonStreamKeepalive: NonStreamKeepaliveConfig{
+			Enabled:    s.GetBool(ctx, models.SettingProxyNonStreamKeepaliveEnabled, false),
+			FirstDelay: nonStreamKeepaliveFirstDelay,
+			Interval:   nonStreamKeepaliveInterval,
+		},
 	}
 }
 
@@ -470,32 +367,14 @@ func (s *SettingService) GetProxyMaxResponseBytes(ctx context.Context) int64 {
 
 func (s *SettingService) GetProxyRateLimitConfig(ctx context.Context) ProxyRateLimitConfig {
 	ctx = s.Snapshot(ctx)
-	cfg := ProxyRateLimitConfig{
-		Enabled:     s.GetBool(ctx, models.SettingProxyRateLimitEnabled, true),
-		GlobalRPS:   s.GetInt(ctx, models.SettingProxyRateLimitGlobalRPS, models.DefaultProxyRateLimitGlobalRPS),
-		GlobalBurst: s.GetInt(ctx, models.SettingProxyRateLimitGlobalBurst, models.DefaultProxyRateLimitGlobalBurst),
-		TokenRPS:    s.GetInt(ctx, models.SettingProxyRateLimitTokenRPS, models.DefaultProxyRateLimitTokenRPS),
-		TokenBurst:  s.GetInt(ctx, models.SettingProxyRateLimitTokenBurst, models.DefaultProxyRateLimitTokenBurst),
+	globalRPS := max(s.GetInt(ctx, models.SettingProxyRateLimitGlobalRPS, models.DefaultProxyRateLimitGlobalRPS), 0)
+	tokenRPS := max(s.GetInt(ctx, models.SettingProxyRateLimitTokenRPS, models.DefaultProxyRateLimitTokenRPS), 0)
+	// 突发容量固定为每秒限制的两倍
+	return ProxyRateLimitConfig{
+		Enabled:   s.GetBool(ctx, models.SettingProxyRateLimitEnabled, true),
+		GlobalRPS: globalRPS, GlobalBurst: globalRPS * 2,
+		TokenRPS: tokenRPS, TokenBurst: tokenRPS * 2,
 	}
-	if cfg.GlobalRPS < 0 {
-		cfg.GlobalRPS = 0
-	}
-	if cfg.GlobalBurst < 0 {
-		cfg.GlobalBurst = 0
-	}
-	if cfg.TokenRPS < 0 {
-		cfg.TokenRPS = 0
-	}
-	if cfg.TokenBurst < 0 {
-		cfg.TokenBurst = 0
-	}
-	if cfg.GlobalBurst == 0 && cfg.GlobalRPS > 0 {
-		cfg.GlobalBurst = cfg.GlobalRPS
-	}
-	if cfg.TokenBurst == 0 && cfg.TokenRPS > 0 {
-		cfg.TokenBurst = cfg.TokenRPS
-	}
-	return cfg
 }
 
 func (s *SettingService) validateValue(key string, value string) error {
@@ -516,46 +395,28 @@ func (s *SettingService) validateValue(key string, value string) error {
 		if err != nil || n < 1 || n > 65535 {
 			return &SettingValidationError{message: "监听端口必须在 1-65535 之间"}
 		}
-	case models.SettingServerReadTimeout, models.SettingServerWriteTimeout:
-		n, err := strconv.Atoi(trimmed)
-		if err != nil || n < 0 || n > 3600 {
-			return &SettingValidationError{message: "服务超时必须在 0-3600 秒之间"}
+	case models.SettingCircuitBreakerFailureThreshold:
+		threshold, err := strconv.Atoi(trimmed)
+		if err != nil || threshold < 1 || threshold > 100 {
+			return &SettingValidationError{message: "熔断失败阈值必须在 1-100 之间"}
 		}
-	case models.SettingServerMaxHeaderBytes:
-		n, err := strconv.Atoi(trimmed)
-		if err != nil || n < 1024 || n > 1<<24 {
-			return &SettingValidationError{message: "请求头上限必须在 1024-16777216 字节之间"}
+	case models.SettingCircuitBreakerCoolingDuration:
+		seconds, err := strconv.Atoi(trimmed)
+		if err != nil || seconds < 10 || seconds > 86400 {
+			return &SettingValidationError{message: "熔断冷却时长必须在 10-86400 秒之间"}
 		}
-	case models.SettingLogRetentionDays, models.SettingLogFileMaxAge:
+	case models.SettingLogRetentionDays:
 		n, err := strconv.Atoi(trimmed)
 		if err != nil || n < 1 || n > 3650 {
 			return &SettingValidationError{message: "日志保留天数必须在 1-3650 之间"}
 		}
-	case models.SettingLogFileMaxSize:
-		n, err := strconv.Atoi(trimmed)
-		if err != nil || n < 1 || n > 10240 {
-			return &SettingValidationError{message: "日志文件大小必须在 1-10240 MiB 之间"}
-		}
-	case models.SettingLogFileMaxBackups:
-		n, err := strconv.Atoi(trimmed)
-		if err != nil || n < 0 || n > 1000 {
-			return &SettingValidationError{message: "日志备份数必须在 0-1000 之间"}
-		}
-	case models.SettingLogDebugEnabled, models.SettingLogAddSource, models.SettingLogFileEnabled, models.SettingLogFileCompress:
+	case models.SettingLogDebugEnabled, models.SettingLogFileEnabled:
 		if _, err := strconv.ParseBool(trimmed); err != nil {
 			return &SettingValidationError{message: "开关必须为 true 或 false"}
 		}
 	case models.SettingSecurityJWTSecret:
 		if len(trimmed) < 32 {
 			return &SettingValidationError{message: "JWT 签名密钥至少需要 32 个字符"}
-		}
-	case models.SettingProxyRequestTimeout:
-		seconds, err := strconv.Atoi(trimmed)
-		if err != nil {
-			return &SettingValidationError{message: "代理请求超时必须是 0-300 的整数秒数"}
-		}
-		if seconds < 0 || seconds > 300 {
-			return &SettingValidationError{message: "代理请求超时必须在 0-300 秒之间"}
 		}
 	case models.SettingProxyTotalTimeout:
 		seconds, err := strconv.Atoi(trimmed)
@@ -586,28 +447,6 @@ func (s *SettingService) validateValue(key string, value string) error {
 		if _, err := strconv.ParseBool(trimmed); err != nil {
 			return &SettingValidationError{message: "非流式保活开关必须是 true 或 false"}
 		}
-	case models.SettingProxyNonStreamKeepaliveDelay:
-		seconds, err := strconv.Atoi(trimmed)
-		if err != nil {
-			return &SettingValidationError{message: "非流式首个保活延迟必须是 0-120 的整数秒数"}
-		}
-		if seconds < 0 || seconds > 120 {
-			return &SettingValidationError{message: "非流式首个保活延迟必须在 0-120 秒之间"}
-		}
-	case models.SettingProxyNonStreamKeepaliveInterval:
-		seconds, err := strconv.Atoi(trimmed)
-		if err != nil {
-			return &SettingValidationError{message: "非流式保活间隔必须是 0-120 的整数秒数"}
-		}
-		if seconds < 0 || seconds > 120 {
-			return &SettingValidationError{message: "非流式保活间隔必须在 0-120 秒之间"}
-		}
-	case models.SettingProxyLoadBalanceStrategy:
-		switch trimmed {
-		case models.ProxyLoadBalanceStrategyWeightedRandom, models.ProxyLoadBalanceStrategyRoundRobin:
-		default:
-			return &SettingValidationError{message: "历史负载策略必须是 weighted_random 或 round_robin"}
-		}
 	case models.SettingProxyMaxRetry:
 		value, err := strconv.Atoi(trimmed)
 		if err != nil {
@@ -630,9 +469,7 @@ func (s *SettingService) validateValue(key string, value string) error {
 			return &SettingValidationError{message: "限流开关必须是 true 或 false"}
 		}
 	case models.SettingProxyRateLimitGlobalRPS,
-		models.SettingProxyRateLimitGlobalBurst,
-		models.SettingProxyRateLimitTokenRPS,
-		models.SettingProxyRateLimitTokenBurst:
+		models.SettingProxyRateLimitTokenRPS:
 		value, err := strconv.Atoi(trimmed)
 		if err != nil {
 			return &SettingValidationError{message: "限流参数必须是 0-100000 的整数"}
@@ -698,11 +535,6 @@ func (s *SettingService) validateValue(key string, value string) error {
 	case models.SettingModelCatalogAutoSync:
 		if _, err := strconv.ParseBool(trimmed); err != nil {
 			return &SettingValidationError{message: "模型库自动同步开关必须是 true 或 false"}
-		}
-	case models.SettingModelCatalogSyncInterval:
-		n, err := strconv.Atoi(trimmed)
-		if err != nil || n < 1 || n > 720 {
-			return &SettingValidationError{message: "模型库同步间隔必须在 1-720 小时之间"}
 		}
 	case models.SettingModelCatalogSourceURL:
 		parsed, err := url.Parse(trimmed)
@@ -855,56 +687,29 @@ func safeSettingValueForLog(key, value string) string {
 	}
 }
 
-func normalizeProxyLoadBalanceStrategy(value string) string {
-	switch strings.TrimSpace(value) {
-	case models.ProxyLoadBalanceStrategyRoundRobin:
-		return models.ProxyLoadBalanceStrategyRoundRobin
-	default:
-		return models.ProxyLoadBalanceStrategyWeightedRandom
-	}
-}
-
-func (s *SettingService) ValidateSettingsPatch(ctx context.Context, patch map[string]string) error {
-	if len(patch) == 0 {
-		return nil
-	}
-
+// ValidateSettingsPatch 校验一批配置；未知的 key 直接拒绝，避免写入不会生效的配置
+func (s *SettingService) ValidateSettingsPatch(_ context.Context, patch map[string]string) error {
 	for key, value := range patch {
+		if !isKnownSetting(key) {
+			return &SettingValidationError{message: "不支持的配置项：" + key}
+		}
 		if err := s.validateValue(key, value); err != nil {
 			return err
 		}
 	}
-
-	nonStreamKeepalive := s.GetNonStreamKeepaliveConfig(ctx)
-	if value, ok := patch[models.SettingProxyNonStreamKeepaliveEnabled]; ok {
-		enabled, parseErr := strconv.ParseBool(strings.TrimSpace(value))
-		if parseErr != nil {
-			return &SettingValidationError{message: "非流式保活开关必须是 true 或 false"}
-		}
-		nonStreamKeepalive.Enabled = enabled
-	}
-	if value, ok := patch[models.SettingProxyNonStreamKeepaliveDelay]; ok {
-		seconds, parseErr := strconv.Atoi(strings.TrimSpace(value))
-		if parseErr != nil {
-			return &SettingValidationError{message: "非流式首个保活延迟必须是 0-120 的整数秒数"}
-		}
-		nonStreamKeepalive.FirstDelay = time.Duration(seconds) * time.Second
-	}
-	if value, ok := patch[models.SettingProxyNonStreamKeepaliveInterval]; ok {
-		seconds, parseErr := strconv.Atoi(strings.TrimSpace(value))
-		if parseErr != nil {
-			return &SettingValidationError{message: "非流式保活间隔必须是 0-120 的整数秒数"}
-		}
-		nonStreamKeepalive.Interval = time.Duration(seconds) * time.Second
-	}
-	if nonStreamKeepalive.Enabled && nonStreamKeepalive.FirstDelay <= 0 {
-		return &SettingConflictError{message: "启用非流式保活时，首个保活延迟必须大于 0 秒"}
-	}
-	if nonStreamKeepalive.Enabled && nonStreamKeepalive.Interval <= 0 {
-		return &SettingConflictError{message: "启用非流式保活时，保活间隔必须大于 0 秒"}
-	}
-
 	return nil
+}
+
+func isKnownSetting(key string) bool {
+	if key == models.SettingSecurityJWTSecret {
+		return true
+	}
+	for i := range DefaultSettings {
+		if DefaultSettings[i].Key == key {
+			return true
+		}
+	}
+	return false
 }
 
 // GetEffectiveLogLevel 获取实际生效的日志级别
@@ -977,14 +782,9 @@ func (s *SettingService) GetModelTestUserAgent(ctx context.Context) string {
 	return models.DefaultModelTestUserAgent
 }
 
-// GetServerConfig 获取服务启动配置
-func (s *SettingService) GetServerConfig(ctx context.Context) (port int, readTimeout time.Duration, writeTimeout time.Duration, maxHeaderBytes int) {
-	ctx = s.Snapshot(ctx)
-	port = s.GetInt(ctx, models.SettingServerPort, 8080)
-	readTimeout = s.GetDuration(ctx, models.SettingServerReadTimeout, 120*time.Second)
-	writeTimeout = s.GetDuration(ctx, models.SettingServerWriteTimeout, 0)
-	maxHeaderBytes = s.GetInt(ctx, models.SettingServerMaxHeaderBytes, 1<<20)
-	return
+// GetServerPort 获取 HTTP 监听端口
+func (s *SettingService) GetServerPort(ctx context.Context) int {
+	return s.GetInt(ctx, models.SettingServerPort, 8080)
 }
 
 // ApplicationStatus 供管理页查看保存后是否完成运行时应用。
@@ -1011,6 +811,13 @@ func (s *SettingService) RestoreLastRevision(ctx context.Context) error {
 	}
 	if err := json.Unmarshal([]byte(row.AfterJSON), &after); err != nil {
 		return err
+	}
+	// 历史批次可能包含已废弃的配置项
+	for key := range before {
+		if !isKnownSetting(key) {
+			delete(before, key)
+			delete(after, key)
+		}
 	}
 	return s.SetManyWithExpected(ctx, before, after)
 }

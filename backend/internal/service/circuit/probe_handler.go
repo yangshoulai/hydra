@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/yangshoulai/hydra/internal/endpoint"
 	"github.com/yangshoulai/hydra/internal/models"
@@ -34,6 +35,8 @@ func NewProbeHandler(logger *slog.Logger, settingService *configservice.SettingS
 	}
 }
 
+const probeTimeout = 30 * time.Second
+
 type probeRequestPlan struct {
 	req          *http.Request
 	ep           endpoint.Endpoint
@@ -55,6 +58,9 @@ func (ph *ProbeHandler) ProbeChannelKey(ctx context.Context, channelKey *models.
 		slog.String("channel_name", channel.Name),
 	)
 
+	// 上游客户端为长耗时请求保留了较宽的响应头超时，探测需要自行限时
+	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
 	plan, err := ph.buildProbeRequest(ctx, channelKey, channel)
 	if err != nil {
 		ph.logger.Error("创建嗅探请求异常",
@@ -167,7 +173,7 @@ func (ph *ProbeHandler) buildProbeRequest(ctx context.Context, channelKey *model
 		return plan, nil
 	}
 
-	probeURL := strings.TrimRight(channel.BaseURL, "/") + "/v1/models"
+	probeURL := endpoint.JoinURL(channel.BaseURL, "/v1/models")
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, probeURL, nil)
 	if err != nil {
 		return nil, err
@@ -188,11 +194,15 @@ func (ph *ProbeHandler) buildProtocolProbeRequest(ctx context.Context, channelKe
 		}
 		endpointTypes := orderedProbeEndpointTypes(models.NormalizeEndpointTypes(config.EndpointTypes))
 		for _, endpointType := range endpointTypes {
+			// 配置了协议转换时，上游只提供转换后的协议
+			if upstream := config.ProtocolMap[endpointType]; upstream != "" {
+				endpointType = upstream
+			}
 			ep, err := endpoint.Get(endpointType)
 			if err != nil {
 				continue
 			}
-			reqURL := strings.TrimRight(channel.BaseURL, "/") + ep.GetPath()
+			reqURL := endpoint.JoinURL(channel.BaseURL, ep.GetPath())
 			req, err := http.NewRequestWithContext(ctx, http.MethodPost, reqURL, nil)
 			if err != nil {
 				return nil, err

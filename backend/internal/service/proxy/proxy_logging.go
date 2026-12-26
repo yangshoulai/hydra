@@ -328,8 +328,16 @@ func (ps *ProxyService) persistRequestLog(c *gin.Context, proxyCtx *ProxyContext
 		FailureScope:       string(proxyCtx.LastFailureScope),
 		FailureStage:       proxyCtx.LastFailureStage,
 	}
+	if attempt := proxyCtx.CurrentAttempt(); attempt != nil {
+		log.UpstreamEndpointType = attempt.UpstreamEndpointType
+	}
+	if log.Success {
+		// 重试后成功的请求，中途的失败信息只保留在对应的上游调用上
+		log.FailureType, log.FailureScope, log.FailureStage = "", "", ""
+	}
 	if retErr != nil {
 		log.ErrorMessage = truncateErrorMessage(retErr.Error())
+		log.RouteFailure = proxyCtx.RouteFailure
 	}
 	// FailureTypeNone / FailureScopeNone 持久化为空字符串更简洁
 	if log.FailureType == string(FailureTypeNone) {
@@ -397,6 +405,8 @@ func buildRequestLogAttempts(log *models.RequestLog, attempts []*AttemptRecord) 
 			KeyID:                       a.KeyID,
 			KeyName:                     a.KeyName,
 			KeyMasked:                   a.KeyMasked,
+			UpstreamEndpointType:        a.UpstreamEndpointType,
+			Route:                       a.Route,
 			UpstreamURL:                 a.UpstreamURL,
 			DurationMS:                  a.DurationMS,
 			UpstreamStatusCode:          a.UpstreamStatusCode,

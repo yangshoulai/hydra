@@ -89,12 +89,18 @@
       </n-layout-header>
 
       <div class="app-content custom-scrollbar">
+        <n-alert v-if="defaultPassword" type="error" :bordered="false" class="default-password-notice">
+          <div class="default-password-notice__body">
+            <span>仍在使用初始密码，任何人都可以登录管理后台。</span>
+            <n-button size="small" type="error" secondary @click="showChangePasswordDialog = true">修改密码</n-button>
+          </div>
+        </n-alert>
         <router-view />
       </div>
     </n-layout>
   </n-layout>
 
-  <ChangePasswordDialog v-model:show="showChangePasswordDialog" />
+  <ChangePasswordDialog v-model:show="showChangePasswordDialog" @changed="defaultPassword = false" />
   <CommandPalette v-model:show="showPalette" />
 </template>
 
@@ -104,6 +110,7 @@ import { useRoute, useRouter } from 'vue-router'
 import {
   type DropdownOption,
   type MenuOption,
+  NAlert,
   NButton,
   NDropdown,
   NIcon,
@@ -127,7 +134,7 @@ import {
 } from '@vicons/ionicons5'
 import CommandPalette from '@/components/CommandPalette.vue'
 import ChangePasswordDialog from '@/components/ChangePasswordDialog.vue'
-import { clearAuthTokens } from '@/services/authSession'
+import { clearAuthTokens, usesDefaultPassword } from '@/services/authSession'
 
 const router = useRouter()
 const route = useRoute()
@@ -135,6 +142,7 @@ const route = useRoute()
 const collapsed = ref(false)
 const isMobile = ref(false)
 const showChangePasswordDialog = ref(false)
+const defaultPassword = ref(usesDefaultPassword())
 const showPalette = ref(false)
 const shortcutLabel = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘K' : 'Ctrl K'
 
@@ -535,6 +543,13 @@ onUnmounted(() => {
   flex-direction: column;
 }
 
+/* 顶栏固定，只有内容区滚动（吸底 / 吸顶元素以内容区为准） */
+.app-main-layout > :deep(.n-layout-scroll-container) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
 .app-sider-mask {
   position: fixed;
   inset: 0;
@@ -596,6 +611,17 @@ onUnmounted(() => {
   font-size: 12px;
   color: #262626;
   font-weight: 600;
+}
+
+.default-password-notice {
+  margin-bottom: 12px;
+}
+
+.default-password-notice__body {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
 }
 
 .app-content {

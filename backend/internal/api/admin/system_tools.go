@@ -70,7 +70,6 @@ func (h *SystemToolsHandler) Status(c *gin.Context) {
 		"database_bytes": size, "wal_bytes": fileSize(filepath.Join(h.dataDir, "hydra.db-wal")), "request_log_bytes": dirSize(filepath.Join(h.dataDir, "logs", "requests")), "system_log_bytes": dirSize(filepath.Join(h.dataDir, "logs")), "backup_bytes": dirSize(filepath.Join(h.dataDir, "backups")),
 		"oldest_request_at": oldest.CreatedAt, "migrations": versions, "jobs": h.components.Services.CronScheduler.JobStatus(),
 		"log_retention_days": h.components.Services.SettingService.GetInt(c.Request.Context(), models.SettingLogRetentionDays, 30),
-		"system_log_max_age": h.components.Services.SettingService.GetInt(c.Request.Context(), models.SettingLogFileMaxAge, 30),
 		"usage_retention":    "independent", "recorder_errors": h.components.Services.ProxyService.RecorderErrors(), "recorder_queues": h.components.Services.ProxyService.RecorderQueues(),
 	}})
 }
@@ -169,6 +168,21 @@ func (h *SystemToolsHandler) DownloadBackup(c *gin.Context) {
 	c.FileAttachment(path, name)
 }
 
+// breakerStateText 熔断状态的中文说明
+func breakerStateText(state string) string {
+	switch state {
+	case "cooling":
+		return "熔断冷却中"
+	case "half_open":
+		return "熔断恢复探测中"
+	case "rate_limited":
+		return "上游限流冷却中"
+	case "inactive":
+		return "因故障已停用"
+	}
+	return "熔断状态：" + state
+}
+
 type routeDiagnosisQuery struct {
 	Model         string `form:"model" binding:"required,max=100"`
 	Endpoint      string `form:"endpoint" binding:"required"`
@@ -177,7 +191,6 @@ type routeDiagnosisQuery struct {
 type diagnosticKey struct {
 	ID        uint   `json:"id"`
 	Name      string `json:"name"`
-	Group     string `json:"group"`
 	Available bool   `json:"available"`
 	Reason    string `json:"reason"`
 }
@@ -188,7 +201,9 @@ type diagnosticRoute struct {
 	ChannelModel  string `json:"channel_model"`
 	Weight        int    `json:"weight"`
 	Priority      int    `json:"priority"`
-	Available     bool   `json:"available"`
+	// UpstreamEndpointType 配置了协议转换时上游实际使用的端点类型
+	UpstreamEndpointType string `json:"upstream_endpoint_type,omitempty"`
+	Available            bool   `json:"available"`
 	// ActiveTier 是否处于当前生效的优先级层（可用路由中优先级最高的一层）
 	ActiveTier bool            `json:"active_tier"`
 	Reasons    []string        `json:"reasons"`
@@ -232,7 +247,7 @@ func (h *SystemToolsHandler) RouteDiagnosis(c *gin.Context) {
 			if config.Model != q.Model {
 				continue
 			}
-			route := diagnosticRoute{ChannelID: channel.ID, ChannelName: channel.Name, ModelConfigID: config.ID, ChannelModel: config.ChannelModel, Weight: config.Weight, Priority: config.Priority, Reasons: []string{}, Keys: []diagnosticKey{}}
+			route := diagnosticRoute{ChannelID: channel.ID, ChannelName: channel.Name, ModelConfigID: config.ID, ChannelModel: config.ChannelModel, Weight: config.Weight, Priority: config.Priority, UpstreamEndpointType: config.ProtocolMap[q.Endpoint], Reasons: []string{}, Keys: []diagnosticKey{}}
 			if channel.Status != "active" {
 				route.Reasons = append(route.Reasons, "渠道已停用")
 			}
@@ -249,29 +264,20 @@ func (h *SystemToolsHandler) RouteDiagnosis(c *gin.Context) {
 				route.Reasons = append(route.Reasons, "端点类型不匹配")
 			}
 			if state := blockedModels[config.ID]; state != "" {
-				route.Reasons = append(route.Reasons, "模型熔断状态："+state)
+				route.Reasons = append(route.Reasons, "模型"+breakerStateText(state))
 			}
 			if !tokenAllowed {
 				route.Reasons = append(route.Reasons, "访问令牌已停用、过期或无模型权限")
 			}
 			availableKeys := 0
 			for _, key := range channel.ChannelKeys {
-				item := diagnosticKey{ID: key.ID, Name: key.Remark, Group: key.ChannelKeyGroup, Available: true}
-				groupMatch := false
-				for _, group := range config.KeyGroups {
-					if group == key.ChannelKeyGroup {
-						groupMatch = true
-					}
-				}
-				if !groupMatch {
-					item.Available = false
-					item.Reason = "分组不匹配"
-				} else if key.Status != "active" {
+				item := diagnosticKey{ID: key.ID, Name: key.Remark, Available: true}
+				if key.Status != "active" {
 					item.Available = false
 					item.Reason = "密钥已停用"
 				} else if state := blockedKeys[key.ID]; state != "" {
 					item.Available = false
-					item.Reason = "熔断状态：" + state
+					item.Reason = breakerStateText(state)
 				}
 				if item.Available {
 					availableKeys++

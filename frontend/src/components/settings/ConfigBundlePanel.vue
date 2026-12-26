@@ -7,14 +7,15 @@
           <n-switch v-model:value="includeSecrets" size="small" aria-label="导出时包含密钥" />
           <span>包含密钥与令牌</span>
         </label>
-        <n-button size="small" :loading="exporting" @click="handleExport">导出配置包</n-button>
-        <n-button size="small" :loading="importing" @click="pickFile">导入配置包</n-button>
+        <n-button size="small" secondary :loading="exporting" @click="handleExport">导出配置包</n-button>
+        <n-button size="small" secondary :loading="importing" @click="pickFile">导入配置包</n-button>
+        <n-button size="small" quaternary @click="exportSettings">导出系统设置（脱敏）</n-button>
         <input ref="fileInput" type="file" accept="application/json,.json" class="bundle-file" @change="handleFile" />
       </div>
     </header>
     <div class="panel-card__body">
       <p class="form-hint">
-        配置包包含渠道（含模型配置、改写规则、余额设置）、统一模型与访问令牌，可用于在实例之间迁移。导入按名称合并：同名渠道、模型、令牌会跳过，不覆盖现有数据；整个导入在一个事务内完成，失败时不写入任何内容。
+        在实例之间迁移渠道、统一模型与访问令牌。导入时跳过同名条目，不覆盖现有数据；中途失败则全部不写入。
       </p>
       <p v-if="includeSecrets" class="form-hint bundle-warning">包含密钥的配置包等同于全部上游凭据，请妥善保管。</p>
       <dl v-if="report" class="bundle-report">
@@ -34,6 +35,7 @@
 import { ref } from 'vue'
 import { NButton, NSwitch, useDialog, useMessage } from 'naive-ui'
 import { apiClient } from '@/services/api'
+import { downloadFile, fileStamp } from '@/services/download'
 import { getErrorMessage } from '@/utils/error'
 
 interface ImportReport {
@@ -57,21 +59,20 @@ const fileInput = ref<HTMLInputElement | null>(null)
 async function handleExport() {
   exporting.value = true
   try {
-    const response = await apiClient.get<Blob>('/admin/api/system/config-bundle', {
-      params: { secrets: includeSecrets.value ? 'true' : undefined },
-      responseType: 'blob',
-    })
-    const url = URL.createObjectURL(response.data)
-    const link = document.createElement('a')
-    link.href = url
-    const stamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '')
-    link.download = `hydra-config-${stamp}${includeSecrets.value ? '-secrets' : ''}.json`
-    link.click()
-    setTimeout(() => URL.revokeObjectURL(url), 1000)
+    const secrets = includeSecrets.value
+    await downloadFile('/admin/api/system/config-bundle', `hydra-config-${fileStamp()}${secrets ? '-secrets' : ''}.json`, secrets ? { secrets: 'true' } : undefined)
   } catch (err) {
     message.error(getErrorMessage(err, '导出配置包失败'))
   } finally {
     exporting.value = false
+  }
+}
+
+async function exportSettings() {
+  try {
+    await downloadFile('/admin/api/system/config-export', 'hydra-settings.json')
+  } catch (err) {
+    message.error(getErrorMessage(err, '导出系统设置失败'))
   }
 }
 
@@ -93,7 +94,7 @@ async function handleFile(event: Event) {
   }
   dialog.warning({
     title: '导入配置包',
-    content: `将从「${file.name}」导入配置，同名条目会跳过。导入的渠道默认保持原状态，请确认后继续。`,
+    content: `将从「${file.name}」导入配置，同名条目会跳过。导入的渠道保持导出时的启用状态。`,
     positiveText: '导入',
     negativeText: '取消',
     onPositiveClick: async () => {

@@ -40,6 +40,7 @@
 import { computed, reactive, ref } from 'vue'
 import { NButton, NForm, NFormItem, NInput, NModal, NSpace, type FormInst, type FormRules } from 'naive-ui'
 import { authApi } from '@/services/authService'
+import { saveAuthTokens, setDefaultPasswordFlag } from '@/services/authSession'
 import { toastApiError } from '@/utils/error'
 import { feedback } from '@/services/feedback'
 
@@ -49,6 +50,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   'update:show': [value: boolean]
+  changed: []
 }>()
 
 const showDialog = computed({
@@ -123,12 +125,15 @@ async function handleSubmit() {
 
   loading.value = true
   try {
-    await authApi.changePassword({
+    const tokens = await authApi.changePassword({
       old_password: formData.oldPassword,
       new_password: formData.newPassword,
     })
+    saveAuthTokens(tokens.access_token, tokens.refresh_token)
+    setDefaultPasswordFlag(false)
 
-    feedback.message?.success('密码修改成功')
+    feedback.message?.success('密码已修改，其它设备需要重新登录')
+    emit('changed')
     showDialog.value = false
     resetForm()
   } catch (err) {

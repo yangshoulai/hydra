@@ -136,7 +136,7 @@ func (m *AppManager) restart(reason string) error {
 
 	var reserved net.Listener
 	if oldApp != nil {
-		port, _, _, _ := oldApp.Components.Services.SettingService.GetServerConfig(context.Background())
+		port := oldApp.Components.Services.SettingService.GetServerPort(context.Background())
 		addr := fmt.Sprintf(":%d", port)
 		if addr != oldApp.Server.Addr {
 			var err error

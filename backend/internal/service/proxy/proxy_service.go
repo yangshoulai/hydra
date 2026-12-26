@@ -28,12 +28,17 @@ const (
 	stageRoute              = "route"
 	stageStreamForward      = "stream_forward"
 	stageNonStreamRead      = "non_stream_read"
-	stageNonStreamForward   = "non_stream_forward"
-	stageNonStreamKeepalive = "non_stream_keepalive"
 	stageRequestTotalBudget = "request_total_budget"
 	stageHandleResponse     = "handle_response"
 	stageClientCancelled    = "client_cancelled"
+	stageBuildRequest       = "build_request"
+	stageUpstreamCall       = "upstream_call"
+	stageResponseInvalid    = "response_invalid"
+	stageStreamInterrupted  = "stream_interrupted"
 )
+
+// defaultRetryDelay 重试前的基础等待。失败的路由单元会被排除，重试面向其它渠道或密钥，无需长时间退避。
+const defaultRetryDelay = 100 * time.Millisecond
 
 // clientCancelledStatusCode nginx 惯例：客户端主动关闭连接
 const clientCancelledStatusCode = 499
@@ -84,31 +89,8 @@ type ProxyService struct {
 	requestLogRecorder *RequestLogRecorder
 	attemptLogStore    requestlogfile.Store
 
-	debugModeEnabled                  atomic.Bool
-	streamIdleNanos                   atomic.Int64
-	maxResponseBytes                  atomic.Int64
-	streamKeepaliveNanos              atomic.Int64
-	totalTimeoutNanos                 atomic.Int64
-	nonStreamKeepaliveEnabled         atomic.Bool
-	nonStreamKeepaliveFirstDelayNanos atomic.Int64
-	nonStreamKeepaliveIntervalNanos   atomic.Int64
-}
-
-// ProxyServiceConfig 代理服务配置
-type ProxyServiceConfig struct {
-	MaxRetries                   int
-	RetryDelay                   time.Duration
-	RequestTimeout               time.Duration
-	TotalTimeout                 time.Duration
-	UpstreamHeaderTimeout        time.Duration
-	StreamIdleTimeout            time.Duration
-	StreamKeepaliveInterval      time.Duration
-	MaxResponseBytes             int64
-	NonStreamKeepaliveEnabled    bool
-	NonStreamKeepaliveFirstDelay time.Duration
-	NonStreamKeepaliveInterval   time.Duration
-	NetworkProxy                 string
-	LoadBalanceStrategy          string
+	debugModeEnabled atomic.Bool
+	proxyConfig      atomic.Pointer[configService.ProxyConfig]
 }
 
 // =============================================================================
@@ -123,34 +105,24 @@ func NewProxyService(
 	modelConfigRepo *repository.ChannelModelConfigRepository,
 	accessTokenRepo *repository.AccessTokenRepository,
 	circuitManager *circuit.CircuitManager,
-	config *ProxyServiceConfig,
 	settingService *configService.SettingService,
 	runtimeMetrics *metrics.RuntimeMetrics,
 	requestLogRecorder *RequestLogRecorder,
 ) *ProxyService {
 	httpClientConfig := DefaultHTTPClientConfig()
-	httpClientConfig.RequestTimeout = config.RequestTimeout
+	config := settingService.GetProxyConfig(context.Background())
 	httpClientConfig.ResponseHeaderTimeout = config.UpstreamHeaderTimeout
-	httpClientConfig.UpstreamProxyURL = config.NetworkProxy
-
-	retryDelay := 500 * time.Millisecond
-	maxRetries := 3
-	if config.RetryDelay > 0 {
-		retryDelay = config.RetryDelay
-	}
-	if config.MaxRetries >= 0 {
-		maxRetries = config.MaxRetries
-	}
+	httpClientConfig.UpstreamProxyURL = config.NetworkProxyURL
 
 	svc := &ProxyService{
 		logger:             logger,
 		sessions:           newSessionAffinities(),
-		loadBalancer:       NewLoadBalancer(logger, channelRepo, circuitManager, config.LoadBalanceStrategy),
+		loadBalancer:       NewLoadBalancer(channelRepo, circuitManager),
 		requestBuilder:     NewRequestBuilder(),
 		httpClient:         NewHTTPClient(httpClientConfig, logger),
 		responseForwarder:  NewResponseForwarder(logger),
 		failureClassifier:  NewFailureClassifier(),
-		retryCoordinator:   NewRetryCoordinator(logger, maxRetries, retryDelay, nil),
+		retryCoordinator:   NewRetryCoordinator(logger, config.MaxRetry, defaultRetryDelay, nil),
 		circuitManager:     circuitManager,
 		channelKeyRepo:     channelKeyRepo,
 		modelConfigRepo:    modelConfigRepo,
@@ -162,15 +134,7 @@ func NewProxyService(
 	}
 	svc.debugModeEnabled.Store(settingService.GetBool(context.Background(), models.SettingLogDebugEnabled, false))
 	svc.reloadHeaderProfiles(context.Background())
-	svc.updateStreamIdleTimeout(config.StreamIdleTimeout)
-	svc.updateTotalTimeout(config.TotalTimeout)
-	svc.updateMaxResponseBytes(config.MaxResponseBytes)
-	svc.updateStreamKeepaliveInterval(config.StreamKeepaliveInterval)
-	svc.updateNonStreamKeepaliveConfig(
-		config.NonStreamKeepaliveEnabled,
-		config.NonStreamKeepaliveFirstDelay,
-		config.NonStreamKeepaliveInterval,
-	)
+	svc.applyProxyConfig(config)
 	svc.retryCoordinator.SetDebugFn(svc.isDebugModeEnabled)
 	return svc
 }
@@ -310,9 +274,7 @@ func (ps *ProxyService) ProxyRequest(c *gin.Context, ep endpoint.Endpoint) (retE
 			c.Status(http.StatusInternalServerError)
 		}
 		if retErr != nil && !c.Writer.Written() {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": gin.H{
-				"message": "Internal server error", "type": "internal_error", "trace_id": traceID,
-			}})
+			endpoint.AbortWithClientError(c, endpoint.ClientError{Status: http.StatusInternalServerError, Message: "internal server error", TraceID: traceID})
 		}
 		ps.logFinalRequestResult(c, proxyCtx, retErr)
 		c.Set(proxyLogFinalizedKey, true)
@@ -384,27 +346,31 @@ func (ps *ProxyService) handleRouteFailure(c *gin.Context, proxyCtx *ProxyContex
 		slog.String("model", proxyCtx.Model),
 		slog.String("error", routeErr.Error()),
 	)
-	proxyCtx.LastError = routeErr
-	proxyCtx.LastFailureType = FailureTypeNone
-	proxyCtx.LastFailureScope = FailureScopeNone
-	proxyCtx.LastFailureStage = stageRoute
-
 	if isClientCancelled(c, routeErr) {
 		return ps.markClientCancelled(c, proxyCtx, routeErr)
 	}
 	if ps.isTotalBudgetExceeded(c, proxyCtx, routeErr) {
 		return ps.finishTotalBudgetExceeded(c, proxyCtx, nil, nil, routeErr)
 	}
+	ps.recordRequestMetrics(false, proxyCtx.Model, nil, 0, 0)
 
 	if errors.Is(routeErr, ErrSessionRouteUnavailable) {
+		proxyCtx.setRouteFailure(routeErr)
 		proxyCtx.SessionStatus = "unavailable"
 		proxyCtx.SessionReason = routeErr.Error()
-		ps.responseForwarder.ForwardErrorResponse(c, http.StatusConflict, routeErr.Error(), proxyCtx.TraceID)
-	} else {
-		ps.responseForwarder.ForwardErrorResponse(c, http.StatusBadGateway, "model unavailable: "+proxyCtx.Model, proxyCtx.TraceID)
-		ps.notifyRouteUnavailable(proxyCtx, routeErr)
+		ps.writeClientError(c, proxyCtx, endpoint.ClientError{Status: http.StatusConflict, Message: routeErr.Error()})
+		return routeErr
 	}
-	ps.recordRequestMetrics(false, proxyCtx.Model, nil, 0, 0)
+	if proxyCtx.RouteAttempts > 0 && proxyCtx.LastError != nil {
+		// 已有尝试失败且没有剩余候选：返回并记录真正的失败原因，而不是笼统的「无可用路由」
+		ps.writeFinalFailure(c, proxyCtx)
+		return proxyCtx.LastError
+	}
+	proxyCtx.setRouteFailure(routeErr)
+	ps.writeClientError(c, proxyCtx, endpoint.ClientError{
+		Status: http.StatusServiceUnavailable, Message: "no available channel for model: " + proxyCtx.Model, Code: "no_available_channel",
+	})
+	ps.notifyRouteUnavailable(proxyCtx, routeErr)
 	return routeErr
 }
 
@@ -423,107 +389,64 @@ func (ps *ProxyService) reloadLoggingConfig(ctx context.Context) {
 	loggerService.SetLogLevel(effectiveLogLevel)
 	logFormat := ps.settingService.GetLogFormat(ctx)
 	loggerService.SetLogFormat(logFormat)
-	addSource := ps.settingService.GetBool(ctx, models.SettingLogAddSource, false)
-	loggerService.SetAddSource(addSource)
-	loggerService.UpdateFileConfig(ps.settingService.GetBool(ctx, models.SettingLogFileEnabled, true), ps.settingService.GetInt(ctx, models.SettingLogFileMaxSize, 100), ps.settingService.GetInt(ctx, models.SettingLogFileMaxBackups, 10), ps.settingService.GetInt(ctx, models.SettingLogFileMaxAge, 30), ps.settingService.GetBool(ctx, models.SettingLogFileCompress, true))
+	// 源码位置只在调试模式下输出
+	loggerService.SetAddSource(ps.debugModeEnabled.Load())
+	loggerService.SetFileEnabled(ps.settingService.GetBool(ctx, models.SettingLogFileEnabled, true))
 	ps.logger.Info("代理日志级别已热更新",
 		slog.String("effective_log_level", effectiveLogLevel),
 		slog.String("log_format", logFormat),
 		slog.Bool("debug_mode", ps.debugModeEnabled.Load()),
-		slog.Bool("add_source", addSource),
 	)
 }
 
 func (ps *ProxyService) reloadProxyConfig(ctx context.Context) {
-	requestTimeout, totalTimeout, upstreamHeaderTimeout, streamIdleTimeout, keepaliveInterval, networkProxyURL, maxRetry, loadBalanceStrategy := ps.settingService.GetProxyConfig(ctx)
-	nonStreamKeepalive := ps.settingService.GetNonStreamKeepaliveConfig(ctx)
-	maxBodyBytes := ps.settingService.GetProxyMaxBodyBytes(ctx)
-	maxResponseBytes := ps.settingService.GetProxyMaxResponseBytes(ctx)
-	rateLimitConfig := ps.settingService.GetProxyRateLimitConfig(ctx)
-	retryDelay := 500 * time.Millisecond
-
-	ps.httpClient.UpdateProxyConfig(requestTimeout, upstreamHeaderTimeout, networkProxyURL)
-	ps.retryCoordinator.UpdateConfig(maxRetry, retryDelay)
-	ps.updateStreamIdleTimeout(streamIdleTimeout)
-	ps.updateTotalTimeout(totalTimeout)
-	ps.updateMaxResponseBytes(maxResponseBytes)
-	ps.updateStreamKeepaliveInterval(keepaliveInterval)
-	ps.updateNonStreamKeepaliveConfig(nonStreamKeepalive.Enabled, nonStreamKeepalive.FirstDelay, nonStreamKeepalive.Interval)
+	config := ps.settingService.GetProxyConfig(ctx)
+	ps.httpClient.UpdateProxyConfig(config.UpstreamHeaderTimeout, config.NetworkProxyURL)
+	ps.retryCoordinator.UpdateConfig(config.MaxRetry, defaultRetryDelay)
+	ps.applyProxyConfig(config)
 
 	ps.logger.Info("代理服务配置已更新",
-		slog.Duration("request_timeout", requestTimeout),
-		slog.Duration("total_timeout", totalTimeout),
-		slog.Duration("upstream_header_timeout", upstreamHeaderTimeout),
-		slog.Duration("stream_idle_timeout", streamIdleTimeout),
-		slog.Duration("stream_keepalive_interval", keepaliveInterval),
-		slog.Bool("non_stream_keepalive_enabled", nonStreamKeepalive.Enabled),
-		slog.Duration("non_stream_keepalive_first_delay", nonStreamKeepalive.FirstDelay),
-		slog.Duration("non_stream_keepalive_interval", nonStreamKeepalive.Interval),
-		slog.String("network_proxy_url", loggerService.SafeURLForLog(networkProxyURL)),
-		slog.Int("max_retry", maxRetry),
-		slog.Int("max_route_attempts", maxRouteAttemptsFromSetting(maxRetry)),
-		slog.String("route_selection_strategy", "model_config_weighted_random"),
-		slog.String("configured_load_balance_strategy", loadBalanceStrategy),
-		slog.Int64("max_body_bytes", maxBodyBytes),
-		slog.Int64("max_response_bytes", maxResponseBytes),
-		slog.Bool("rate_limit_enabled", rateLimitConfig.Enabled),
-		slog.Int("rate_limit_global_rps", rateLimitConfig.GlobalRPS),
-		slog.Int("rate_limit_token_rps", rateLimitConfig.TokenRPS),
-		slog.Duration("retry_delay", retryDelay),
+		slog.Duration("total_timeout", config.TotalTimeout),
+		slog.Duration("upstream_header_timeout", config.UpstreamHeaderTimeout),
+		slog.Duration("stream_idle_timeout", config.StreamIdleTimeout),
+		slog.Duration("stream_keepalive_interval", config.KeepaliveInterval),
+		slog.Bool("non_stream_keepalive_enabled", config.NonStreamKeepalive.Enabled),
+		slog.String("network_proxy_url", loggerService.SafeURLForLog(config.NetworkProxyURL)),
+		slog.Int("max_route_attempts", maxRouteAttemptsFromSetting(config.MaxRetry)),
+		slog.Int64("max_response_bytes", config.MaxResponseBytes),
 	)
+}
+
+// applyProxyConfig 更新请求处理中读取的运行参数；取值范围已由 SettingService 保证
+func (ps *ProxyService) applyProxyConfig(config configService.ProxyConfig) {
+	ps.proxyConfig.Store(&config)
 }
 
 func (ps *ProxyService) isDebugModeEnabled() bool {
 	return ps.debugModeEnabled.Load()
 }
 
-func (ps *ProxyService) updateStreamKeepaliveInterval(interval time.Duration) {
-	ps.streamKeepaliveNanos.Store(int64(normalizeStreamKeepaliveInterval(interval)))
+func (ps *ProxyService) currentProxyConfig() configService.ProxyConfig {
+	if config := ps.proxyConfig.Load(); config != nil {
+		return *config
+	}
+	return configService.ProxyConfig{}
 }
 
-func (ps *ProxyService) updateStreamIdleTimeout(timeout time.Duration) {
-	ps.streamIdleNanos.Store(int64(normalizeStreamIdleTimeout(timeout)))
-}
-
-func (ps *ProxyService) updateTotalTimeout(timeout time.Duration) {
-	ps.totalTimeoutNanos.Store(int64(normalizeTotalTimeout(timeout)))
-}
-
-func (ps *ProxyService) getTotalTimeout() time.Duration {
-	return time.Duration(ps.totalTimeoutNanos.Load())
-}
+func (ps *ProxyService) getTotalTimeout() time.Duration { return ps.currentProxyConfig().TotalTimeout }
 
 func (ps *ProxyService) getStreamIdleTimeout() time.Duration {
-	return time.Duration(ps.streamIdleNanos.Load())
+	return ps.currentProxyConfig().StreamIdleTimeout
 }
 
-func (ps *ProxyService) updateMaxResponseBytes(limit int64) {
-	if limit < 0 {
-		limit = int64(models.DefaultProxyMaxResponseBytes)
-	}
-	ps.maxResponseBytes.Store(limit)
-}
-
-func (ps *ProxyService) getMaxResponseBytes() int64 {
-	return ps.maxResponseBytes.Load()
-}
+func (ps *ProxyService) getMaxResponseBytes() int64 { return ps.currentProxyConfig().MaxResponseBytes }
 
 func (ps *ProxyService) getStreamKeepaliveInterval() time.Duration {
-	return time.Duration(ps.streamKeepaliveNanos.Load())
-}
-
-func (ps *ProxyService) updateNonStreamKeepaliveConfig(enabled bool, firstDelay time.Duration, interval time.Duration) {
-	ps.nonStreamKeepaliveEnabled.Store(enabled)
-	ps.nonStreamKeepaliveFirstDelayNanos.Store(int64(normalizeNonStreamKeepaliveDelay(firstDelay)))
-	ps.nonStreamKeepaliveIntervalNanos.Store(int64(normalizeNonStreamKeepaliveInterval(interval)))
+	return ps.currentProxyConfig().KeepaliveInterval
 }
 
 func (ps *ProxyService) getNonStreamKeepaliveConfig() configService.NonStreamKeepaliveConfig {
-	return configService.NonStreamKeepaliveConfig{
-		Enabled:    ps.nonStreamKeepaliveEnabled.Load(),
-		FirstDelay: time.Duration(ps.nonStreamKeepaliveFirstDelayNanos.Load()),
-		Interval:   time.Duration(ps.nonStreamKeepaliveIntervalNanos.Load()),
-	}
+	return ps.currentProxyConfig().NonStreamKeepalive
 }
 
 func (ps *ProxyService) GetHTTPClient() *HTTPClient {

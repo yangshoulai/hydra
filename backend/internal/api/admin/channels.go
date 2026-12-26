@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -83,6 +84,8 @@ type CreateChannelRequest struct {
 	Weight      int    `json:"weight" binding:"omitempty,min=1,max=1000"`
 	Status      string `json:"status" binding:"omitempty,oneof=active inactive"`
 	Description string `json:"description" binding:"omitempty,max=500"`
+	// Keys 随渠道一起创建的密钥，与渠道在同一事务内写入
+	Keys []string `json:"keys" binding:"omitempty,max=100,dive,max=500"`
 
 	ProxyHeaderProfileID json.RawMessage   `json:"proxy_header_profile_id"`
 	BodyRules            []models.BodyRule `json:"body_rules"`
@@ -93,12 +96,13 @@ type CreateChannelRequest struct {
 
 // UpdateChannelRequest 更新渠道请求
 type UpdateChannelRequest struct {
-	Name        string `json:"name" binding:"omitempty,max=100"`
-	BaseURL     string `json:"base_url" binding:"omitempty,url,max=500"`
-	UseProxy    *bool  `json:"use_proxy"`
-	Weight      int    `json:"weight" binding:"omitempty,min=1,max=1000"`
-	Status      string `json:"status" binding:"omitempty,oneof=active inactive"`
-	Description string `json:"description" binding:"omitempty,max=500"`
+	Name     string `json:"name" binding:"omitempty,max=100"`
+	BaseURL  string `json:"base_url" binding:"omitempty,url,max=500"`
+	UseProxy *bool  `json:"use_proxy"`
+	Weight   int    `json:"weight" binding:"omitempty,min=1,max=1000"`
+	Status   string `json:"status" binding:"omitempty,oneof=active inactive"`
+	// Description 未传时保持原值，空串表示清空
+	Description *string `json:"description" binding:"omitempty,max=500"`
 
 	ProxyHeaderProfileID json.RawMessage    `json:"proxy_header_profile_id"`
 	BodyRules            *[]models.BodyRule `json:"body_rules"`
@@ -128,7 +132,7 @@ func (h *ChannelHandler) ListChannels(c *gin.Context) {
 			slog.String("error", err.Error()),
 		)
 		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "invalid request parameters",
+			"error": "请求参数无效",
 		})
 		return
 	}
@@ -170,7 +174,7 @@ func (h *ChannelHandler) ListChannels(c *gin.Context) {
 			slog.String("error", err.Error()),
 		)
 		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": "failed to list channels",
+			"error": "查询渠道列表失败",
 		})
 		return
 	}
@@ -254,15 +258,20 @@ func (h *ChannelHandler) CreateChannel(c *gin.Context) {
 			slog.String("error", err.Error()),
 		)
 		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "invalid request format",
+			"error": "请求内容格式不正确",
 		})
 		return
 	}
 
 	// 创建渠道对象
+	name, baseURL := strings.TrimSpace(req.Name), normalizeBaseURL(req.BaseURL)
+	if name == "" || !validBaseURL(baseURL) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请填写渠道名称，并使用 http(s):// 开头的接口地址"})
+		return
+	}
 	channel := &models.Channel{
-		Name:        req.Name,
-		BaseURL:     req.BaseURL,
+		Name:        name,
+		BaseURL:     baseURL,
 		UseProxy:    req.UseProxy,
 		Weight:      req.Weight,
 		Status:      req.Status,
@@ -293,14 +302,22 @@ func (h *ChannelHandler) CreateChannel(c *gin.Context) {
 		channel.Status = "active"
 	}
 
-	// 保存到数据库
+	for _, value := range normalizeKeys(req.Keys) {
+		channel.ChannelKeys = append(channel.ChannelKeys, models.ChannelKey{ChannelKeyValue: value, Status: "active"})
+	}
+
+	// 渠道与密钥由 GORM 在同一事务内写入
 	if err := h.channelRepo.Create(c.Request.Context(), channel); err != nil {
+		if isDuplicateError(err) {
+			c.JSON(http.StatusConflict, gin.H{"error": "渠道名称已存在"})
+			return
+		}
 		h.logger.Error("创建渠道失败",
 			slog.String("name", req.Name),
 			slog.String("error", err.Error()),
 		)
 		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": "failed to create channel",
+			"error": "创建渠道失败",
 		})
 		return
 	}
@@ -329,7 +346,7 @@ func (h *ChannelHandler) GetChannel(c *gin.Context) {
 	id, err := strconv.ParseUint(idStr, 10, 32)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "invalid channel id",
+			"error": "渠道 ID 无效",
 		})
 		return
 	}
@@ -341,14 +358,14 @@ func (h *ChannelHandler) GetChannel(c *gin.Context) {
 			slog.String("error", err.Error()),
 		)
 		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": "failed to get channel",
+			"error": "查询渠道失败",
 		})
 		return
 	}
 
 	if channel == nil {
 		c.JSON(http.StatusNotFound, gin.H{
-			"error": "channel not found",
+			"error": "渠道不存在",
 		})
 		return
 	}
@@ -374,7 +391,7 @@ func (h *ChannelHandler) UpdateChannel(c *gin.Context) {
 	id, err := strconv.ParseUint(idStr, 10, 32)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "invalid channel id",
+			"error": "渠道 ID 无效",
 		})
 		return
 	}
@@ -385,7 +402,7 @@ func (h *ChannelHandler) UpdateChannel(c *gin.Context) {
 			slog.String("error", err.Error()),
 		)
 		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "invalid request format",
+			"error": "请求内容格式不正确",
 		})
 		return
 	}
@@ -398,14 +415,14 @@ func (h *ChannelHandler) UpdateChannel(c *gin.Context) {
 			slog.String("error", err.Error()),
 		)
 		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": "failed to find channel",
+			"error": "查询渠道失败",
 		})
 		return
 	}
 
 	if channel == nil {
 		c.JSON(http.StatusNotFound, gin.H{
-			"error": "channel not found",
+			"error": "渠道不存在",
 		})
 		return
 	}
@@ -416,11 +433,16 @@ func (h *ChannelHandler) UpdateChannel(c *gin.Context) {
 
 	// 更新字段
 	oldStatus := channel.Status
-	if req.Name != "" {
-		channel.Name = req.Name
+	if name := strings.TrimSpace(req.Name); name != "" {
+		channel.Name = name
 	}
 	if req.BaseURL != "" {
-		channel.BaseURL = req.BaseURL
+		baseURL := normalizeBaseURL(req.BaseURL)
+		if !validBaseURL(baseURL) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "接口地址必须以 http:// 或 https:// 开头"})
+			return
+		}
+		channel.BaseURL = baseURL
 	}
 	if req.UseProxy != nil {
 		channel.UseProxy = *req.UseProxy
@@ -431,8 +453,8 @@ func (h *ChannelHandler) UpdateChannel(c *gin.Context) {
 	if req.Status != "" {
 		channel.Status = req.Status
 	}
-	if req.Description != "" {
-		channel.Description = req.Description
+	if req.Description != nil {
+		channel.Description = strings.TrimSpace(*req.Description)
 	}
 	if req.BodyRules != nil {
 		rules, err := models.ValidateBodyRules(*req.BodyRules)
@@ -460,19 +482,23 @@ func (h *ChannelHandler) UpdateChannel(c *gin.Context) {
 
 	// 保存更新
 	if err := h.channelRepo.Update(c.Request.Context(), channel); err != nil {
+		if isDuplicateError(err) {
+			c.JSON(http.StatusConflict, gin.H{"error": "渠道名称已存在"})
+			return
+		}
 		h.logger.Error("更新渠道失败",
 			slog.Uint64("channel_id", id),
 			slog.String("error", err.Error()),
 		)
 		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": "failed to update channel",
+			"error": "更新渠道失败",
 		})
 		return
 	}
 
 	// 如果渠道被停用，清理所有相关熔断器
 	if oldStatus == "active" && channel.Status == "inactive" {
-		h.circuitManager.RemoveChannelBreakersAndKeys(uint(id))
+		h.circuitManager.RemoveChannelBreakers(channel)
 		h.logger.Info("渠道已停用，已清理熔断器",
 			slog.Uint64("channel_id", id),
 			slog.String("name", channel.Name),
@@ -504,7 +530,7 @@ func (h *ChannelHandler) DeleteChannel(c *gin.Context) {
 	id, err := strconv.ParseUint(idStr, 10, 32)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "invalid channel id",
+			"error": "渠道 ID 无效",
 		})
 		return
 	}
@@ -517,14 +543,14 @@ func (h *ChannelHandler) DeleteChannel(c *gin.Context) {
 			slog.String("error", err.Error()),
 		)
 		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": "failed to find channel",
+			"error": "查询渠道失败",
 		})
 		return
 	}
 
 	if channel == nil {
 		c.JSON(http.StatusNotFound, gin.H{
-			"error": "channel not found",
+			"error": "渠道不存在",
 		})
 		return
 	}
@@ -536,17 +562,17 @@ func (h *ChannelHandler) DeleteChannel(c *gin.Context) {
 			slog.String("error", err.Error()),
 		)
 		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": "failed to delete channel",
+			"error": "删除渠道失败",
 		})
 		return
 	}
 
-	// 清理熔断器缓存
-	h.circuitManager.RemoveChannelBreakersAndKeys(uint(id))
+	// 清理熔断器缓存（使用删除前加载的密钥与模型配置）
+	h.circuitManager.RemoveChannelBreakers(channel)
 
 	h.logger.Info("渠道已删除", slog.Uint64("channel_id", id), slog.String("name", channel.Name))
 
-	c.JSON(http.StatusOK, gin.H{"message": "channel deleted successfully"})
+	c.JSON(http.StatusOK, gin.H{"message": "渠道已删除"})
 }
 
 // GetChannelsByModel 获取模型关联的渠道列表
@@ -554,7 +580,7 @@ func (h *ChannelHandler) GetChannelsByModel(c *gin.Context) {
 	modelID := c.Param("id")
 	if modelID == "" {
 		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "model id is required",
+			"error": "缺少模型 ID",
 		})
 		return
 	}
@@ -562,7 +588,7 @@ func (h *ChannelHandler) GetChannelsByModel(c *gin.Context) {
 	id, err := strconv.ParseUint(modelID, 10, 32)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "invalid model id",
+			"error": "模型 ID 无效",
 		})
 		return
 	}
@@ -572,7 +598,7 @@ func (h *ChannelHandler) GetChannelsByModel(c *gin.Context) {
 	if err := h.db.WithContext(c.Request.Context()).First(&model, id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{
-				"error": "model not found",
+				"error": "模型不存在",
 			})
 			return
 		}
@@ -581,7 +607,7 @@ func (h *ChannelHandler) GetChannelsByModel(c *gin.Context) {
 			slog.String("error", err.Error()),
 		)
 		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": "failed to find model",
+			"error": "查询模型失败",
 		})
 		return
 	}
@@ -594,7 +620,7 @@ func (h *ChannelHandler) GetChannelsByModel(c *gin.Context) {
 			slog.String("error", err.Error()),
 		)
 		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": "failed to find channel model configs",
+			"error": "查询渠道模型配置失败",
 		})
 		return
 	}
@@ -657,4 +683,14 @@ func validBalanceProvider(provider string) bool {
 		}
 	}
 	return false
+}
+
+// normalizeBaseURL 去除首尾空白与结尾斜杠
+func normalizeBaseURL(raw string) string {
+	return strings.TrimRight(strings.TrimSpace(raw), "/")
+}
+
+func validBaseURL(raw string) bool {
+	parsed, err := url.Parse(raw)
+	return err == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") && parsed.Host != ""
 }

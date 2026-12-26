@@ -1,4 +1,5 @@
 import { apiClient } from './api'
+import { downloadFile, fileStamp } from './download'
 
 export interface TokenUsage {
  schema_version: number
@@ -26,6 +27,38 @@ export interface TokenUsage {
  output_image_tokens: number | null
 }
 
+export type RouteCandidateState =
+  | 'selected'
+  | 'available'
+  | 'lower_priority'
+  | 'failed'
+  | 'circuit_open'
+  | 'key_unavailable'
+  | 'probe_busy'
+
+/** 参与选路的一条渠道模型配置 */
+export interface RouteCandidate {
+  channel_id: number
+  channel_name: string
+  model_config_id: number
+  channel_model: string
+  priority: number
+  weight: number
+  keys_available: number
+  keys_total: number
+  state: RouteCandidateState
+}
+
+/** 一次选路的决策记录 */
+export interface RouteTrace {
+  reason?: 'single' | 'weighted' | 'session' | 'session_strict'
+  probe?: boolean
+  candidates: RouteCandidate[] | null
+  omitted?: number
+}
+
+export type RequestLogStatus = 'success' | 'failed' | 'pending' | 'cancelled' | 'interrupted'
+
 export interface RequestLog {
  usage: TokenUsage | null
  session_hash: string
@@ -43,6 +76,10 @@ export interface RequestLog {
   method: string
   path: string
   endpoint_type: string
+  /** 实际调用的上游协议；与 endpoint_type 不同表示发生了协议转换 */
+  upstream_endpoint_type?: string
+  /** 没有任何可用路由时的候选状态 */
+  route_failure?: RouteTrace | null
   model: string
   is_stream: boolean
   status_code: number
@@ -94,6 +131,8 @@ export interface RequestLogAttempt {
   key_name: string
   key_masked: string
   upstream_url: string
+  upstream_endpoint_type?: string
+  route?: RouteTrace | null
   duration_ms: number
   upstream_status_code: number
   success: boolean
@@ -134,10 +173,10 @@ export interface ReplayResult {
 }
 
 export interface RequestLogListParams {
- reasoning_effort?: string
- is_stream?: boolean
- failure_stage?: string
- min_duration_ms?: number
+  reasoning_effort?: string
+  is_stream?: boolean
+  failure_stage?: string
+  min_duration_ms?: number
   min_first_content_ms?: number
   failure_type?: string
   failure_scope?: string
@@ -150,8 +189,9 @@ export interface RequestLogListParams {
   channel_id?: number
   access_token_id?: number
   endpoint_type?: string
-  status?: 'success' | 'failed' | 'pending' | ''
-  has_retry?: 'true' | 'false' | ''
+  status?: RequestLogStatus
+  converted?: boolean
+  has_retry?: 'true' | 'false'
   trace_id?: string
   client_ip?: string
   sort_by?: 'created_at' | 'duration_ms' | 'first_content_ms'
@@ -181,28 +221,13 @@ class RequestLogService {
   }
 
   async downloadAttempt(traceID: string, attempt: number): Promise<void> {
-    const res = await apiClient.get<Blob>(`/admin/api/request-logs/${encodeURIComponent(traceID)}/attempts/${attempt}/download`, {
-      responseType: 'blob',
-    })
-    const url = URL.createObjectURL(res.data)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = `${traceID}_${attempt}.log`
-    link.click()
-    URL.revokeObjectURL(url)
+    await downloadFile(`/admin/api/request-logs/${encodeURIComponent(traceID)}/attempts/${attempt}/download`, `${traceID}_${attempt}.log`)
   }
 
   /** 按筛选条件导出 CSV（最多 5 万行） */
   async exportCSV(params: RequestLogListParams): Promise<void> {
     const { page: _page, page_size: _size, ...filters } = params
-    const res = await apiClient.get<Blob>('/admin/api/request-logs/export', { params: filters, responseType: 'blob' })
-    const url = URL.createObjectURL(res.data)
-    const link = document.createElement('a')
-    link.href = url
-    const stamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '')
-    link.download = `request-logs-${stamp}.csv`
-    link.click()
-    URL.revokeObjectURL(url)
+    await downloadFile('/admin/api/request-logs/export', `request-logs-${fileStamp()}.csv`, filters)
   }
 
   async replay(traceID: string, modelConfigID: number): Promise<ReplayResult> {

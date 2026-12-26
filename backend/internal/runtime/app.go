@@ -220,9 +220,6 @@ func NewApp(id int64, dataDir string, bootstrapLogger *slog.Logger, restartListe
 		runtimeLogger.Warn("添加请求日志清理任务失败", slog.String("error", err.Error()))
 	}
 
-	requestTimeout, totalTimeout, upstreamHeaderTimeout, streamIdleTimeout, keepaliveInterval, networkProxyURL, maxRetry, loadBalanceStrategy := settingService.GetProxyConfig(ctx)
-	nonStreamKeepalive := settingService.GetNonStreamKeepaliveConfig(ctx)
-	maxResponseBytes := settingService.GetProxyMaxResponseBytes(ctx)
 	requestLogRecorder := proxyService.NewRequestLogRecorder(runtimeLogger, repos.RequestLogRepo, 1024, 2)
 	proxySvc := proxyService.NewProxyService(
 		runtimeLogger,
@@ -231,21 +228,6 @@ func NewApp(id int64, dataDir string, bootstrapLogger *slog.Logger, restartListe
 		repos.ModelConfigRepo,
 		repos.AccessTokenRepo,
 		circuitManager,
-		&proxyService.ProxyServiceConfig{
-			MaxRetries:                   maxRetry,
-			RetryDelay:                   500 * time.Millisecond,
-			RequestTimeout:               requestTimeout,
-			TotalTimeout:                 totalTimeout,
-			UpstreamHeaderTimeout:        upstreamHeaderTimeout,
-			StreamIdleTimeout:            streamIdleTimeout,
-			StreamKeepaliveInterval:      keepaliveInterval,
-			MaxResponseBytes:             maxResponseBytes,
-			NonStreamKeepaliveEnabled:    nonStreamKeepalive.Enabled,
-			NonStreamKeepaliveFirstDelay: nonStreamKeepalive.FirstDelay,
-			NonStreamKeepaliveInterval:   nonStreamKeepalive.Interval,
-			NetworkProxy:                 networkProxyURL,
-			LoadBalanceStrategy:          loadBalanceStrategy,
-		},
 		settingService,
 		runtimeMetrics,
 		requestLogRecorder,
@@ -295,6 +277,7 @@ func NewApp(id int64, dataDir string, bootstrapLogger *slog.Logger, restartListe
 	modelService := adminService.NewModelService(repos.ModelRepo, repos.ModelConfigRepo, repos.ModelCatalogRepo, repos.AccessTokenRepo, runtimeLogger)
 	modelService.SetAvailability(availabilitySvc)
 	modelService.SetPriceBook(priceBook)
+	syncService.SetModelRegistrar(modelService)
 	modelTestService := modeltestService.NewService(repos.ChannelRepo, repos.ChannelKeyRepo, repos.ModelConfigRepo, settingService, proxySvc.GetHTTPClient(), runtimeLogger)
 	modelCatalogService := modelcatalogService.NewService(runtimeLogger, repos.ModelCatalogRepo, repos.ModelRepo, settingService, proxySvc.GetHTTPClient())
 	modelCatalogService.OnModelsChanged(priceBook.Invalidate)
@@ -341,14 +324,14 @@ func NewApp(id int64, dataDir string, bootstrapLogger *slog.Logger, restartListe
 
 	lifecycle := &lifecycleState{}
 	router := setupRouter(runtimeLogger, components, lifecycle)
-	port, readTimeout, writeTimeout, maxHeaderBytes := settingService.GetServerConfig(ctx)
-
 	srv := &http.Server{
-		Addr:           fmt.Sprintf(":%d", port),
-		Handler:        router,
-		ReadTimeout:    readTimeout,
-		WriteTimeout:   writeTimeout,
-		MaxHeaderBytes: maxHeaderBytes,
+		Addr:    fmt.Sprintf(":%d", settingService.GetServerPort(ctx)),
+		Handler: router,
+		// 不设置写超时：流式响应可能持续很久
+		ReadHeaderTimeout: 30 * time.Second,
+		ReadTimeout:       5 * time.Minute,
+		IdleTimeout:       2 * time.Minute,
+		MaxHeaderBytes:    1 << 20,
 	}
 
 	return &App{
@@ -440,6 +423,10 @@ func setupRouter(logger *slog.Logger, components *app.Components, lifecycle *lif
 	gin.SetMode(gin.ReleaseMode)
 
 	router := gin.New()
+	// 只信任本机与内网反向代理传入的 X-Forwarded-For，避免公网客户端伪造来源 IP
+	if err := router.SetTrustedProxies([]string{"127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "::1/128", "fc00::/7"}); err != nil {
+		logger.Error("设置可信代理失败", slog.String("error", err.Error()))
+	}
 	router.Use(gin.Recovery())
 	router.Use(lifecycle.middleware())
 	router.Use(middleware.CORS())
@@ -601,18 +588,21 @@ func initSystemSettings(systemSettingRepo *repository.SystemSettingRepository, l
 	return initializer.Initialize(ctx)
 }
 
+// systemLogMaxAgeDays 系统日志文件的保留天数（单文件 100MB、最多 10 个备份、压缩保存）
+const systemLogMaxAgeDays = 30
+
 func initRuntimeLogger(settingService *configService.SettingService, dataDir string) (*slog.Logger, error) {
 	ctx := context.Background()
 	cfg := &loggerService.LoggerConfig{
 		Level:      settingService.GetEffectiveLogLevel(ctx),
 		Format:     settingService.GetLogFormat(ctx),
-		AddSource:  settingService.GetBool(ctx, models.SettingLogAddSource, false),
+		AddSource:  settingService.GetBool(ctx, models.SettingLogDebugEnabled, false),
 		EnableFile: settingService.GetBool(ctx, models.SettingLogFileEnabled, true),
 		FilePath:   filepath.Join(dataDir, logsSubDir, logFileName),
-		MaxSize:    settingService.GetInt(ctx, models.SettingLogFileMaxSize, 100),
-		MaxBackups: settingService.GetInt(ctx, models.SettingLogFileMaxBackups, 10),
-		MaxAge:     settingService.GetInt(ctx, models.SettingLogFileMaxAge, 30),
-		Compress:   settingService.GetBool(ctx, models.SettingLogFileCompress, true),
+		MaxSize:    100,
+		MaxBackups: 10,
+		MaxAge:     systemLogMaxAgeDays,
+		Compress:   true,
 	}
 	return loggerService.InitLogger(cfg)
 }

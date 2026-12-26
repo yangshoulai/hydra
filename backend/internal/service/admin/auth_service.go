@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/yangshoulai/hydra/internal/models"
 	"github.com/yangshoulai/hydra/internal/repository"
 )
 
@@ -15,6 +16,8 @@ var (
 	ErrInvalidCredentials = errors.New("invalid username or password")
 	// ErrInvalidOldPassword 原密码错误
 	ErrInvalidOldPassword = errors.New("invalid old password")
+	// ErrPasswordUnchanged 新密码与当前密码相同
+	ErrPasswordUnchanged = errors.New("new password must differ from the current one")
 )
 
 // AuthService 认证服务
@@ -57,6 +60,8 @@ type AdminUserDetail struct {
 	Username    string     `json:"username"`
 	LastLoginAt *time.Time `json:"last_login_at"`
 	CreatedAt   time.Time  `json:"created_at"`
+	// DefaultPassword 仍在使用初始密码，控制台据此提醒修改
+	DefaultPassword bool `json:"default_password"`
 }
 
 // Login 管理员登录
@@ -111,6 +116,8 @@ func (s *AuthService) Login(ctx context.Context, req *LoginRequest) (*LoginRespo
 			Username:    user.Username,
 			LastLoginAt: user.LastLoginAt,
 			CreatedAt:   user.CreatedAt,
+
+			DefaultPassword: req.Password == models.DefaultAdminPassword,
 		},
 	}, nil
 }
@@ -121,8 +128,8 @@ type ChangePasswordRequest struct {
 	NewPassword string `json:"new_password" binding:"required,min=6"`
 }
 
-// ChangePassword 修改密码
-func (s *AuthService) ChangePassword(ctx context.Context, userID uint, req *ChangePasswordRequest) error {
+// ChangePassword 修改密码。其它设备上的登录会话随之失效，返回当前会话使用的新令牌。
+func (s *AuthService) ChangePassword(ctx context.Context, userID uint, req *ChangePasswordRequest) (*RefreshTokenResponse, error) {
 	// 查询用户
 	user, err := s.adminUserRepo.FindByID(ctx, userID)
 	if err != nil {
@@ -130,7 +137,7 @@ func (s *AuthService) ChangePassword(ctx context.Context, userID uint, req *Chan
 			slog.Uint64("user_id", uint64(userID)),
 			slog.String("error", err.Error()),
 		)
-		return fmt.Errorf("failed to find user: %w", err)
+		return nil, fmt.Errorf("failed to find user: %w", err)
 	}
 
 	// 仓储未命中用户
@@ -138,7 +145,7 @@ func (s *AuthService) ChangePassword(ctx context.Context, userID uint, req *Chan
 		s.logger.Error("用户查询返回空结果",
 			slog.Uint64("user_id", uint64(userID)),
 		)
-		return errors.New("user not found")
+		return nil, errors.New("user not found")
 	}
 
 	// 验证旧密码
@@ -146,7 +153,10 @@ func (s *AuthService) ChangePassword(ctx context.Context, userID uint, req *Chan
 		s.logger.Warn("invalid old password",
 			slog.Uint64("user_id", uint64(userID)),
 		)
-		return ErrInvalidOldPassword
+		return nil, ErrInvalidOldPassword
+	}
+	if req.NewPassword == req.OldPassword {
+		return nil, ErrPasswordUnchanged
 	}
 
 	// 设置新密码
@@ -155,8 +165,11 @@ func (s *AuthService) ChangePassword(ctx context.Context, userID uint, req *Chan
 			slog.Uint64("user_id", uint64(userID)),
 			slog.String("error", err.Error()),
 		)
-		return fmt.Errorf("failed to hash password: %w", err)
+		return nil, fmt.Errorf("failed to hash password: %w", err)
 	}
+
+	changedAt := time.Now().Truncate(time.Second)
+	user.PasswordChangedAt = &changedAt
 
 	// 更新用户
 	if err := s.adminUserRepo.Update(ctx, user); err != nil {
@@ -164,14 +177,22 @@ func (s *AuthService) ChangePassword(ctx context.Context, userID uint, req *Chan
 			slog.Uint64("user_id", uint64(userID)),
 			slog.String("error", err.Error()),
 		)
-		return fmt.Errorf("failed to update password: %w", err)
+		return nil, fmt.Errorf("failed to update password: %w", err)
 	}
 
 	s.logger.Info("密码修改成功",
 		slog.Uint64("user_id", uint64(userID)),
 	)
 
-	return nil
+	accessToken, err := s.jwtService.GenerateAccessToken(user.ID, user.Username)
+	if err != nil {
+		return nil, fmt.Errorf("failed to generate access token: %w", err)
+	}
+	refreshToken, err := s.jwtService.GenerateRefreshToken(user.ID, user.Username, false)
+	if err != nil {
+		return nil, fmt.Errorf("failed to generate refresh token: %w", err)
+	}
+	return &RefreshTokenResponse{AccessToken: accessToken, RefreshToken: refreshToken}, nil
 }
 
 // RefreshTokenRequest 刷新令牌请求
@@ -211,6 +232,11 @@ func (s *AuthService) RefreshToken(ctx context.Context, req *RefreshTokenRequest
 	if user == nil {
 		s.logger.Warn("用户不存在", slog.Uint64("user_id", uint64(claims.UserID)))
 		return nil, errors.New("user not found")
+	}
+
+	if user.PasswordChangedAt != nil && (claims.IssuedAt == nil || claims.IssuedAt.Before(*user.PasswordChangedAt)) {
+		s.logger.Warn("刷新令牌签发于修改密码之前，已失效", slog.Uint64("user_id", uint64(user.ID)))
+		return nil, errors.New("refresh token revoked")
 	}
 
 	// 生成新的访问令牌和刷新令牌

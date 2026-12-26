@@ -1,4 +1,4 @@
-package proxy
+package bodyrules
 
 import (
 	"bytes"
@@ -17,7 +17,7 @@ func TestApplyBodyRules(t *testing.T) {
 		{Op: models.BodyRuleSet, Path: "only_for_messages", Value: 1.0, Endpoints: []string{"AnthropicMessages"}},
 	}
 	body := []byte(`{"model":"m","max_tokens":100000,"logprobs":true,"seed":12345678901234567}`)
-	out, changed := applyBodyRules(body, "application/json", "OpenAIChatCompletions", rules)
+	out, changed := Apply(body, "application/json", "OpenAIChatCompletions", rules)
 	if !changed {
 		t.Fatal("expected change")
 	}
@@ -43,7 +43,7 @@ func TestApplyBodyRules(t *testing.T) {
 		t.Fatalf("nested set failed: %s", out)
 	}
 
-	if _, changed := applyBodyRules([]byte("--boundary"), "multipart/form-data; boundary=x", "OpenAIChatCompletions", rules); changed {
+	if _, changed := Apply([]byte("--boundary"), "multipart/form-data; boundary=x", "OpenAIChatCompletions", rules); changed {
 		t.Fatal("multipart body must not be rewritten")
 	}
 }

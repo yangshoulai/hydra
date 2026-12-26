@@ -38,24 +38,6 @@ var DefaultSettings = []models.SystemSetting{
 		ValueType: "int",
 		Remark:    "HTTP 服务端口",
 	},
-	{
-		Key:       models.SettingServerReadTimeout,
-		Value:     "120",
-		ValueType: "int",
-		Remark:    "HTTP 读超时(秒)",
-	},
-	{
-		Key:       models.SettingServerWriteTimeout,
-		Value:     "0",
-		ValueType: "int",
-		Remark:    "HTTP 写超时(秒)",
-	},
-	{
-		Key:       models.SettingServerMaxHeaderBytes,
-		Value:     "1048576",
-		ValueType: "int",
-		Remark:    "HTTP 最大请求头大小(字节)",
-	},
 	// 熔断器设置
 	{
 		Key:       models.SettingCircuitBreakerFailureThreshold,
@@ -89,48 +71,12 @@ var DefaultSettings = []models.SystemSetting{
 		Remark:    "日志输出格式(text/json)",
 	},
 	{
-		Key:       models.SettingLogAddSource,
-		Value:     "false",
-		ValueType: "bool",
-		Remark:    "是否输出源码位置（随调试模式联动）",
-	},
-	{
 		Key:       models.SettingLogFileEnabled,
 		Value:     "true",
 		ValueType: "bool",
 		Remark:    "是否写入日志文件",
 	},
-	{
-		Key:       models.SettingLogFileMaxSize,
-		Value:     "100",
-		ValueType: "int",
-		Remark:    "日志文件最大大小(MB)",
-	},
-	{
-		Key:       models.SettingLogFileMaxBackups,
-		Value:     "10",
-		ValueType: "int",
-		Remark:    "日志文件最大备份数",
-	},
-	{
-		Key:       models.SettingLogFileMaxAge,
-		Value:     "30",
-		ValueType: "int",
-		Remark:    "日志文件最大保留天数",
-	},
-	{
-		Key:       models.SettingLogFileCompress,
-		Value:     "true",
-		ValueType: "bool",
-		Remark:    "是否压缩历史日志",
-	},
 	// 代理设置
-	{
-		Key:       models.SettingProxyRequestTimeout,
-		Value:     "0",
-		ValueType: "int",
-		Remark:    "单次上游调用超时时间(秒，0 表示不限制；流式请求建议保持 0)",
-	},
 	{
 		Key:       models.SettingProxyTotalTimeout,
 		Value:     strconv.Itoa(models.DefaultProxyTotalTimeoutSeconds),
@@ -151,7 +97,7 @@ var DefaultSettings = []models.SystemSetting{
 	},
 	{
 		Key:       models.SettingProxyKeepaliveInterval,
-		Value:     "0",
+		Value:     strconv.Itoa(models.DefaultProxyKeepaliveSeconds),
 		ValueType: "int",
 		Remark:    "流式响应保活间隔(秒，0 表示禁用，仅对流式响应生效)",
 	},
@@ -160,18 +106,6 @@ var DefaultSettings = []models.SystemSetting{
 		Value:     "false",
 		ValueType: "bool",
 		Remark:    "是否启用非流式响应保活",
-	},
-	{
-		Key:       models.SettingProxyNonStreamKeepaliveDelay,
-		Value:     strconv.Itoa(models.DefaultProxyNonStreamKeepaliveDelaySeconds),
-		ValueType: "int",
-		Remark:    "非流式响应首个保活延迟(秒)",
-	},
-	{
-		Key:       models.SettingProxyNonStreamKeepaliveInterval,
-		Value:     strconv.Itoa(models.DefaultProxyNonStreamKeepaliveIntervalSeconds),
-		ValueType: "int",
-		Remark:    "非流式响应保活间隔(秒)",
 	},
 	{
 		Key:       models.SettingProxyNetworkURL,
@@ -184,12 +118,6 @@ var DefaultSettings = []models.SystemSetting{
 		Value:     "3",
 		ValueType: "int",
 		Remark:    "单次请求最多尝试的上游路由数；0 表示失败后不再重试",
-	},
-	{
-		Key:       models.SettingProxyLoadBalanceStrategy,
-		Value:     models.ProxyLoadBalanceStrategyWeightedRandom,
-		ValueType: "string",
-		Remark:    "历史渠道负载策略(兼容保留；当前路由按渠道模型权重统一加权随机)",
 	},
 	{
 		Key:       models.SettingProxyMaxBodyBytes,
@@ -216,22 +144,10 @@ var DefaultSettings = []models.SystemSetting{
 		Remark:    "全局代理请求每秒限制(0 表示不限制)",
 	},
 	{
-		Key:       models.SettingProxyRateLimitGlobalBurst,
-		Value:     strconv.Itoa(models.DefaultProxyRateLimitGlobalBurst),
-		ValueType: "int",
-		Remark:    "全局代理请求突发容量",
-	},
-	{
 		Key:       models.SettingProxyRateLimitTokenRPS,
 		Value:     strconv.Itoa(models.DefaultProxyRateLimitTokenRPS),
 		ValueType: "int",
 		Remark:    "单访问令牌每秒限制(0 表示不限制)",
-	},
-	{
-		Key:       models.SettingProxyRateLimitTokenBurst,
-		Value:     strconv.Itoa(models.DefaultProxyRateLimitTokenBurst),
-		ValueType: "int",
-		Remark:    "单访问令牌突发容量",
 	},
 	{
 		Key:       models.SettingModelTestPrompt,
@@ -257,12 +173,6 @@ var DefaultSettings = []models.SystemSetting{
 		Value:     "true",
 		ValueType: "bool",
 		Remark:    "是否定时从公开模型库同步模型元数据",
-	},
-	{
-		Key:       models.SettingModelCatalogSyncInterval,
-		Value:     "24",
-		ValueType: "int",
-		Remark:    "模型库自动同步间隔(小时)",
 	},
 	{
 		Key:       models.SettingModelCatalogSourceURL,
@@ -369,6 +279,22 @@ var obsoleteSettingKeys = []string{
 	"log_level",            // 由 log_debug_enabled 单开关替代
 	"log_file_path",        // 由 CLI --data-dir 派生
 	"proxy_max_concurrent", // 未实际接线的入站并发控制，已移除
+	// 2.7.0 起使用固定的合理取值，不再作为配置项
+	"server_read_timeout",
+	"server_write_timeout",
+	"server_max_header_bytes",
+	"log_add_source",
+	"log_file_max_size",
+	"log_file_max_backups",
+	"log_file_max_age",
+	"log_file_compress",
+	"proxy_request_timeout",
+	"proxy_non_stream_keepalive_first_delay",
+	"proxy_non_stream_keepalive_interval",
+	"proxy_load_balance_strategy",
+	"proxy_rate_limit_global_burst",
+	"proxy_rate_limit_token_burst",
+	"model_catalog_sync_interval_hours",
 	"sniffer_enabled",
 	"sniffer_non_stream_enabled",
 	"sniffer_stream_enabled",

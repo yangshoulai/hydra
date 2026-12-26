@@ -9,7 +9,7 @@ import (
 	"mime"
 	"net/http"
 	"strings"
-	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 )
@@ -37,7 +37,12 @@ func truncateErrorMessage(s string) string {
 	if len(s) <= maxErrMsg {
 		return s
 	}
-	return s[:maxErrMsg]
+	// 按字符边界截断，避免中文被切成乱码
+	cut := maxErrMsg
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
 }
 
 // GetTraceIDFromContext 从上下文获取 TraceID
@@ -156,66 +161,11 @@ func normalizeProxyTraceID(traceID string) string {
 	return value
 }
 
-func normalizeStreamKeepaliveInterval(interval time.Duration) time.Duration {
-	if interval <= 0 {
-		return 0
-	}
-	maxInterval := 120 * time.Second
-	if interval > maxInterval {
-		return maxInterval
-	}
-	return interval
-}
-
-func normalizeStreamIdleTimeout(timeout time.Duration) time.Duration {
-	if timeout <= 0 {
-		return 0
-	}
-	maxTimeout := time.Hour
-	if timeout > maxTimeout {
-		return maxTimeout
-	}
-	return timeout
-}
-
-func normalizeTotalTimeout(timeout time.Duration) time.Duration {
-	if timeout <= 0 {
-		return 0
-	}
-	maxTimeout := time.Hour
-	if timeout > maxTimeout {
-		return maxTimeout
-	}
-	return timeout
-}
-
 func maxRouteAttemptsFromSetting(maxRetry int) int {
 	if maxRetry <= 0 {
 		return 1
 	}
 	return maxRetry
-}
-
-func normalizeNonStreamKeepaliveDelay(delay time.Duration) time.Duration {
-	if delay <= 0 {
-		return 0
-	}
-	maxDelay := 120 * time.Second
-	if delay > maxDelay {
-		return maxDelay
-	}
-	return delay
-}
-
-func normalizeNonStreamKeepaliveInterval(interval time.Duration) time.Duration {
-	if interval <= 0 {
-		return 0
-	}
-	maxInterval := 120 * time.Second
-	if interval > maxInterval {
-		return maxInterval
-	}
-	return interval
 }
 
 // maskSecret 脱敏密钥字符串用于日志

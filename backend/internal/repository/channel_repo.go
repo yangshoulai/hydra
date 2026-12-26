@@ -8,6 +8,7 @@ import (
 
 	"github.com/yangshoulai/hydra/internal/models"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // ChannelRepository 渠道仓储
@@ -75,18 +76,30 @@ func (r *ChannelRepository) FindActive(ctx context.Context) ([]*models.Channel, 
 	return channels, err
 }
 
-// Update 更新渠道
+// Update 更新渠道自身字段；不写入预加载的密钥与模型配置，避免覆盖或复活并发修改的关联数据
 func (r *ChannelRepository) Update(ctx context.Context, channel *models.Channel) error {
-	err := r.db.WithContext(ctx).Save(channel).Error
+	err := r.db.WithContext(ctx).Omit(clause.Associations).Save(channel).Error
 	if err == nil {
 		touchRouteDataVersion()
 	}
 	return err
 }
 
-// Delete 删除渠道
+// Delete 在一个事务内删除渠道及其密钥、模型配置，不依赖数据库外键级联
 func (r *ChannelRepository) Delete(ctx context.Context, id uint) error {
-	err := r.db.WithContext(ctx).Delete(&models.Channel{}, id).Error
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		configIDs := tx.Model(&models.ChannelModelConfig{}).Select("id").Where("channel_id = ?", id)
+		if err := tx.Where("channel_model_config_id IN (?)", configIDs).Delete(&models.ChannelModelConfigEndpointType{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("channel_id = ?", id).Delete(&models.ChannelModelConfig{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("channel_id = ?", id).Delete(&models.ChannelKey{}).Error; err != nil {
+			return err
+		}
+		return tx.Delete(&models.Channel{}, id).Error
+	})
 	if err == nil {
 		touchRouteDataVersion()
 	}

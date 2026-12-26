@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -68,18 +69,18 @@ func limitsOf(token *models.AccessToken) TokenLimits {
 
 // TokenListResponse 令牌列表响应
 type TokenListResponse struct {
-	ID               uint     `json:"id"`
-	Name             string   `json:"name"`
-	Token            string   `json:"token"`         // 明文令牌（用于复制）
-	TokenPreview     string   `json:"token_preview"` // 脱敏令牌（前8位+***+后4位）
-	Status           string   `json:"status"`
-	CreatedAt        string   `json:"created_at"`
-	LastUsedAt       *string  `json:"last_used_at,omitempty"`
-	ExpiresAt        *string  `json:"expires_at,omitempty"` // 过期时间
-	PromptTokens     int64    `json:"prompt_tokens"`
-	CompletionTokens int64    `json:"completion_tokens"`
-	CostUSD          float64  `json:"cost_usd"`
-	AllowedModels    []string `json:"allowed_models"`
+	ID               uint       `json:"id"`
+	Name             string     `json:"name"`
+	Token            string     `json:"token"`         // 明文令牌（用于复制）
+	TokenPreview     string     `json:"token_preview"` // 脱敏令牌（前8位+***+后4位）
+	Status           string     `json:"status"`
+	CreatedAt        time.Time  `json:"created_at"`
+	LastUsedAt       *time.Time `json:"last_used_at,omitempty"`
+	ExpiresAt        *time.Time `json:"expires_at,omitempty"` // 过期时间
+	PromptTokens     int64      `json:"prompt_tokens"`
+	CompletionTokens int64      `json:"completion_tokens"`
+	CostUSD          float64    `json:"cost_usd"`
+	AllowedModels    []string   `json:"allowed_models"`
 	TokenLimits
 	Quota quota.Snapshot `json:"quota"`
 }
@@ -88,7 +89,7 @@ type TokenListResponse struct {
 type TokenListRequest struct {
 	Page      int    `form:"page" binding:"omitempty,min=1"`
 	PageSize  int    `form:"page_size" binding:"omitempty,min=1,max=1000"`
-	Name      string `form:"name" binding:"omitempty,max=20"`                                     // 名称过滤
+	Name      string `form:"name" binding:"omitempty,max=100"`                                    // 名称过滤
 	Status    string `form:"status" binding:"omitempty,oneof=active disabled"`                    // 状态过滤
 	Token     string `form:"token" binding:"omitempty,max=255"`                                   // 令牌过滤
 	SortBy    string `form:"sort_by" binding:"omitempty,oneof=id status created_at last_used_at"` // 排序字段
@@ -105,26 +106,28 @@ type TokenListData struct {
 
 // CreateTokenRequest 创建令牌请求
 type CreateTokenRequest struct {
-	Name          string   `json:"name" binding:"required,max=20"`
-	ExpiresAt     string   `json:"expires_at,omitempty"` // 过期时间，格式：2006-01-02 15:04:05，空字符串表示永不过期
+	Name          string   `json:"name" binding:"required,max=50"`
+	ExpiresAt     string   `json:"expires_at,omitempty"` // 过期时间（RFC 3339），空字符串表示永不过期
 	AllowedModels []string `json:"allowed_models,omitempty"`
 	TokenLimits
 }
 
-// UpdateTokenModelsRequest 更新令牌模型权限
-// 空数组表示取消限制（可访问全部模型）
-type UpdateTokenModelsRequest struct {
-	AllowedModels []string `json:"allowed_models"`
+// UpdateTokenRequest 更新令牌；未出现的字段保持不变
+type UpdateTokenRequest struct {
+	Name          *string      `json:"name" binding:"omitempty,max=50"`
+	Status        *string      `json:"status" binding:"omitempty,oneof=active disabled"`
+	ExpiresAt     *string      `json:"expires_at"`     // 空字符串表示永不过期
+	AllowedModels *[]string    `json:"allowed_models"` // 空数组表示不限制模型
+	Limits        *TokenLimits `json:"limits"`
 }
 
 // CreateTokenResponse 创建令牌响应
 type CreateTokenResponse struct {
-	ID           uint   `json:"id"`
-	Name         string `json:"name"`
-	TokenPreview string `json:"token_preview"` // 脱敏令牌
-	AccessToken  string `json:"access_token"`  // 明文令牌，仅在创建时返回
-	CreatedAt    string `json:"created_at"`
-	Message      string `json:"message"`
+	ID           uint      `json:"id"`
+	Name         string    `json:"name"`
+	TokenPreview string    `json:"token_preview"` // 脱敏令牌
+	AccessToken  string    `json:"access_token"`  // 明文令牌
+	CreatedAt    time.Time `json:"created_at"`
 }
 
 // GetTokens 获取令牌列表
@@ -136,7 +139,7 @@ func (h *TokensHandler) GetTokens(c *gin.Context) {
 			slog.String("error", err.Error()),
 		)
 		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "invalid request parameters",
+			"error": "查询参数无效",
 		})
 		return
 	}
@@ -179,7 +182,7 @@ func (h *TokensHandler) GetTokens(c *gin.Context) {
 	if err != nil {
 		h.logger.Error("查询令牌列表异常", slog.String("error", err.Error()))
 		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": "Failed to get tokens",
+			"error": "获取访问令牌失败",
 		})
 		return
 	}
@@ -187,27 +190,15 @@ func (h *TokensHandler) GetTokens(c *gin.Context) {
 	// 转换为响应格式
 	items := make([]TokenListResponse, 0, len(tokens))
 	for _, token := range tokens {
-		var lastUsedAt *string
-		if token.LastUsedAt != nil {
-			formatted := token.LastUsedAt.Format("2006-01-02 15:04:05")
-			lastUsedAt = &formatted
-		}
-
-		var expiresAt *string
-		if token.ExpiresAt != nil {
-			formatted := token.ExpiresAt.Format("2006-01-02 15:04:05")
-			expiresAt = &formatted
-		}
-
 		items = append(items, TokenListResponse{
 			ID:               token.ID,
 			Name:             token.Name,
 			Token:            token.Token,
 			TokenPreview:     token.TokenPreview,
 			Status:           token.Status,
-			CreatedAt:        token.CreatedAt.Format("2006-01-02 15:04:05"),
-			LastUsedAt:       lastUsedAt,
-			ExpiresAt:        expiresAt,
+			CreatedAt:        token.CreatedAt,
+			LastUsedAt:       token.LastUsedAt,
+			ExpiresAt:        token.ExpiresAt,
 			PromptTokens:     token.PromptTokens,
 			CompletionTokens: token.CompletionTokens,
 			CostUSD:          token.CostUSD,
@@ -231,24 +222,20 @@ func (h *TokensHandler) CreateToken(c *gin.Context) {
 	var req CreateTokenRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
-			"error":   "Invalid request body",
+			"error":   "请求内容格式不正确",
 			"message": err.Error(),
 		})
 		return
 	}
 
-	// 检查名称是否已存在
-	existingTokens, err := h.tokenRepo.List(c.Request.Context())
-	if err == nil {
-		for _, token := range existingTokens {
-			if token.Name == req.Name {
-				c.JSON(http.StatusConflict, gin.H{
-					"error":   "Token name already exists",
-					"message": fmt.Sprintf("Token name '%s' is already in use", req.Name),
-				})
-				return
-			}
-		}
+	req.Name = strings.TrimSpace(req.Name)
+	if !h.checkName(c, req.Name, 0) {
+		return
+	}
+	expiresAt, err := parseExpiresAt(req.ExpiresAt)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
 	}
 
 	// 生成随机令牌
@@ -256,35 +243,13 @@ func (h *TokensHandler) CreateToken(c *gin.Context) {
 	if err != nil {
 		h.logger.Error("创建访问令牌异常", slog.String("error", err.Error()))
 		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": "Failed to generate access token",
+			"error": "生成访问令牌失败",
 		})
 		return
 	}
 
 	// 生成脱敏预览
 	tokenPreview := models.MaskToken(accessToken)
-
-	// 解析过期时间
-	var expiresAt *time.Time
-	if req.ExpiresAt != "" {
-		parsedTime, err := time.Parse("2006-01-02 15:04:05", req.ExpiresAt)
-		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{
-				"error":   "Invalid expires_at format",
-				"message": "expires_at must be in format: YYYY-MM-DD HH:MM:SS",
-			})
-			return
-		}
-		// 验证过期时间必须在未来
-		if parsedTime.Before(time.Now()) {
-			c.JSON(http.StatusBadRequest, gin.H{
-				"error":   "Invalid expires_at",
-				"message": "expires_at must be in the future",
-			})
-			return
-		}
-		expiresAt = &parsedTime
-	}
 
 	// 创建令牌记录（存储哈希值和明文）
 	token := &models.AccessToken{
@@ -304,7 +269,7 @@ func (h *TokensHandler) CreateToken(c *gin.Context) {
 			slog.String("error", err.Error()),
 		)
 		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": "Failed to create token",
+			"error": "创建访问令牌失败",
 		})
 		return
 	}
@@ -315,15 +280,13 @@ func (h *TokensHandler) CreateToken(c *gin.Context) {
 		slog.Bool("has_expiration", expiresAt != nil),
 	)
 
-	// 返回明文令牌（仅在创建时返回一次）
 	c.JSON(http.StatusCreated, gin.H{
 		"data": CreateTokenResponse{
 			ID:           token.ID,
 			Name:         token.Name,
 			TokenPreview: tokenPreview,
 			AccessToken:  accessToken, // 明文令牌
-			CreatedAt:    token.CreatedAt.Format("2006-01-02 15:04:05"),
-			Message:      "Token created successfully",
+			CreatedAt:    token.CreatedAt,
 		},
 	})
 }
@@ -335,16 +298,16 @@ func (h *TokensHandler) DeleteToken(c *gin.Context) {
 	var id uint
 	if _, err := fmt.Sscanf(idStr, "%d", &id); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "Invalid token ID",
+			"error": "访问令牌 ID 无效",
 		})
 		return
 	}
 
 	// 检查令牌是否存在
 	token, err := h.tokenRepo.FindByID(c.Request.Context(), id)
-	if err != nil {
+	if err != nil || token == nil {
 		c.JSON(http.StatusNotFound, gin.H{
-			"error": "Token not found",
+			"error": "访问令牌不存在",
 		})
 		return
 	}
@@ -356,7 +319,7 @@ func (h *TokensHandler) DeleteToken(c *gin.Context) {
 			slog.String("error", err.Error()),
 		)
 		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": "Failed to delete token",
+			"error": "删除访问令牌失败",
 		})
 		return
 	}
@@ -367,106 +330,102 @@ func (h *TokensHandler) DeleteToken(c *gin.Context) {
 	)
 
 	c.JSON(http.StatusOK, gin.H{
-		"message": "Token deleted successfully",
+		"message": "访问令牌已删除",
 	})
 }
 
-// ToggleTokenStatus 切换令牌状态
-// PATCH /admin/api/tokens/:id/toggle
-func (h *TokensHandler) ToggleTokenStatus(c *gin.Context) {
-	idStr := c.Param("id")
-	var id uint
-	if _, err := fmt.Sscanf(idStr, "%d", &id); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "Invalid token ID",
-		})
-		return
+// checkName 校验令牌名称并检查重名，不通过时已写出响应
+func (h *TokensHandler) checkName(c *gin.Context, name string, excludeID uint) bool {
+	if name == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请填写令牌名称"})
+		return false
 	}
-
-	// 获取令牌
-	token, err := h.tokenRepo.FindByID(c.Request.Context(), id)
+	exists, err := h.tokenRepo.ExistsByName(c.Request.Context(), name, excludeID)
 	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{
-			"error": "Token not found",
-		})
-		return
+		h.logger.Error("检查令牌名称异常", slog.String("error", err.Error()))
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "检查令牌名称失败"})
+		return false
 	}
-
-	// 切换状态
-	newStatus := "active"
-	if token.Status == "active" {
-		newStatus = "disabled"
+	if exists {
+		c.JSON(http.StatusConflict, gin.H{"error": fmt.Sprintf("令牌名称「%s」已存在", name)})
+		return false
 	}
-
-	if err := h.tokenRepo.ToggleStatus(c.Request.Context(), id, newStatus); err != nil {
-		h.logger.Error("切换令牌状态异常",
-			slog.Int64("token_id", int64(id)),
-			slog.String("error", err.Error()),
-		)
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": "Failed to toggle token status",
-		})
-		return
-	}
-
-	h.logger.Info("访问令牌状态已切换",
-		slog.Int64("token_id", int64(id)),
-		slog.String("new_status", newStatus),
-	)
-
-	c.JSON(http.StatusOK, gin.H{
-		"message": "Token status updated successfully",
-		"data": gin.H{
-			"id":     token.ID,
-			"status": newStatus,
-		},
-	})
+	return true
 }
 
-// UpdateTokenModels 更新令牌可访问模型
-// PATCH /admin/api/tokens/:id/models
-func (h *TokensHandler) UpdateTokenModels(c *gin.Context) {
-	idStr := c.Param("id")
+// parseExpiresAt 解析过期时间。带时区的 RFC 3339 为准；无时区的旧格式按服务器本地时间处理。
+func parseExpiresAt(value string) (*time.Time, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return nil, nil
+	}
+	parsed, err := time.Parse(time.RFC3339, value)
+	if err != nil {
+		parsed, err = time.ParseInLocation("2006-01-02 15:04:05", value, time.Local)
+	}
+	if err != nil {
+		return nil, errors.New("过期时间格式不正确")
+	}
+	if !parsed.After(time.Now()) {
+		return nil, errors.New("过期时间必须晚于当前时间")
+	}
+	return &parsed, nil
+}
+
+// UpdateToken 更新令牌名称、状态、有效期、模型权限与配额，未提交的字段保持不变
+// PATCH /admin/api/tokens/:id
+func (h *TokensHandler) UpdateToken(c *gin.Context) {
 	var id uint
-	if _, err := fmt.Sscanf(idStr, "%d", &id); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "Invalid token ID",
-		})
+	if _, err := fmt.Sscanf(c.Param("id"), "%d", &id); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "访问令牌 ID 无效"})
 		return
 	}
-
-	var req UpdateTokenModelsRequest
+	var req UpdateTokenRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "Invalid request body",
-		})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请求内容格式不正确", "message": err.Error()})
 		return
 	}
-
 	token, err := h.tokenRepo.FindByID(c.Request.Context(), id)
 	if err != nil || token == nil {
-		c.JSON(http.StatusNotFound, gin.H{
-			"error": "Token not found",
-		})
+		c.JSON(http.StatusNotFound, gin.H{"error": "访问令牌不存在"})
 		return
 	}
 
-	token.AllowedModels = sanitizeAllowedModels(req.AllowedModels)
+	if req.Name != nil {
+		name := strings.TrimSpace(*req.Name)
+		if !h.checkName(c, name, id) {
+			return
+		}
+		token.Name = name
+	}
+	if req.Status != nil {
+		token.Status = *req.Status
+	}
+	if req.ExpiresAt != nil {
+		expiresAt, err := parseExpiresAt(*req.ExpiresAt)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		token.ExpiresAt = expiresAt
+	}
+	if req.AllowedModels != nil {
+		token.AllowedModels = sanitizeAllowedModels(*req.AllowedModels)
+	}
+	if req.Limits != nil {
+		req.Limits.apply(token)
+	}
+
 	if err := h.tokenRepo.Update(c.Request.Context(), token); err != nil {
-		h.logger.Error("更新令牌模型权限异常",
-			slog.Int64("token_id", int64(id)),
-			slog.String("error", err.Error()),
-		)
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": "Failed to update token models",
-		})
+		h.logger.Error("更新令牌异常", slog.Int64("token_id", int64(id)), slog.String("error", err.Error()))
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "更新访问令牌失败"})
 		return
 	}
-
-	c.JSON(http.StatusOK, gin.H{
-		"message":        "Token model permissions updated successfully",
-		"allowed_models": []string(token.AllowedModels),
-	})
+	if req.Limits != nil {
+		h.quota.Invalidate(id)
+	}
+	h.logger.Info("访问令牌已更新", slog.Int64("token_id", int64(id)), slog.String("name", token.Name), slog.String("status", token.Status))
+	c.JSON(http.StatusOK, gin.H{"message": "访问令牌已更新"})
 }
 
 // RegisterRoutes 注册路由
@@ -476,9 +435,7 @@ func (h *TokensHandler) RegisterRoutes(router *gin.RouterGroup) {
 		tokens.GET("", h.GetTokens)
 		tokens.POST("", h.CreateToken)
 		tokens.DELETE("/:id", h.DeleteToken)
-		tokens.PATCH("/:id/toggle", h.ToggleTokenStatus)
-		tokens.PATCH("/:id/models", h.UpdateTokenModels)
-		tokens.PATCH("/:id/limits", h.UpdateTokenLimits)
+		tokens.PATCH("/:id", h.UpdateToken)
 		tokens.GET("/:id/usage", h.GetTokenUsage)
 	}
 }
@@ -524,40 +481,12 @@ func generateAccessToken() (string, error) {
 	return "hydra-" + accessToken, nil
 }
 
-// UpdateTokenLimits 更新令牌配额
-// PATCH /admin/api/tokens/:id/limits
-func (h *TokensHandler) UpdateTokenLimits(c *gin.Context) {
-	var id uint
-	if _, err := fmt.Sscanf(c.Param("id"), "%d", &id); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid token ID"})
-		return
-	}
-	var req TokenLimits
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request body", "message": err.Error()})
-		return
-	}
-	token, err := h.tokenRepo.FindByID(c.Request.Context(), id)
-	if err != nil || token == nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "Token not found"})
-		return
-	}
-	req.apply(token)
-	if err := h.tokenRepo.Update(c.Request.Context(), token); err != nil {
-		h.logger.Error("更新令牌配额异常", slog.Int64("token_id", int64(id)), slog.String("error", err.Error()))
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update token limits"})
-		return
-	}
-	h.quota.Invalidate(id)
-	c.JSON(http.StatusOK, gin.H{"message": "Token limits updated successfully", "data": limitsOf(token)})
-}
-
 // GetTokenUsage 令牌用量报表（按日趋势、按模型费用、最近错误）
 // GET /admin/api/tokens/:id/usage?days=7
 func (h *TokensHandler) GetTokenUsage(c *gin.Context) {
 	var id uint
 	if _, err := fmt.Sscanf(c.Param("id"), "%d", &id); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid token ID"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "访问令牌 ID 无效"})
 		return
 	}
 	days := 7
@@ -567,7 +496,7 @@ func (h *TokensHandler) GetTokenUsage(c *gin.Context) {
 	}
 	token, err := h.tokenRepo.FindByID(c.Request.Context(), id)
 	if err != nil || token == nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "Token not found"})
+		c.JSON(http.StatusNotFound, gin.H{"error": "访问令牌不存在"})
 		return
 	}
 	now := time.Now()
@@ -575,7 +504,7 @@ func (h *TokensHandler) GetTokenUsage(c *gin.Context) {
 	report, err := h.logRepo.BuildTokenUsageReport(c.Request.Context(), id, since)
 	if err != nil {
 		h.logger.Error("查询令牌用量异常", slog.Int64("token_id", int64(id)), slog.String("error", err.Error()))
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to load token usage"})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "获取令牌用量失败"})
 		return
 	}
 	var periodSpent *float64

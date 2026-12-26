@@ -179,17 +179,15 @@ func (w *dynamicWriter) configure(cfg *LoggerConfig) {
 		w.file = &lumberjack.Logger{Filename: cfg.FilePath, MaxSize: cfg.MaxSize, MaxBackups: cfg.MaxBackups, MaxAge: cfg.MaxAge, Compress: cfg.Compress}
 	}
 }
-func UpdateFileConfig(enabled bool, size, backups, age int, compress bool) {
+
+// SetFileEnabled 运行时开关日志文件输出
+func SetFileEnabled(enabled bool) {
 	runtimeOutput.mu.Lock()
 	cfg := runtimeOutput.cfg
 	runtimeOutput.mu.Unlock()
-	if cfg.EnableFile == enabled && cfg.MaxSize == size && cfg.MaxBackups == backups && cfg.MaxAge == age && cfg.Compress == compress {
+	if cfg.EnableFile == enabled {
 		return
 	}
 	cfg.EnableFile = enabled
-	cfg.MaxSize = size
-	cfg.MaxBackups = backups
-	cfg.MaxAge = age
-	cfg.Compress = compress
 	runtimeOutput.configure(&cfg)
 }

@@ -142,7 +142,7 @@ func (r *ChannelModelConfigRepository) CountByChannelIDAndStatus(ctx context.Con
 func (r *ChannelModelConfigRepository) Update(ctx context.Context, config *models.ChannelModelConfig) error {
 	config.EndpointTypes = models.NormalizeEndpointTypes(config.EndpointTypes)
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Save(config).Error; err != nil {
+		if err := tx.Omit(clause.Associations, "prompt_tokens", "completion_tokens").Save(config).Error; err != nil {
 			return err
 		}
 		return replaceEndpointTypeRows(tx, config.ID, config.EndpointTypes)
@@ -197,7 +197,7 @@ func (r *ChannelModelConfigRepository) ApplyChannelChanges(
 		}
 		for _, config := range updates {
 			config.EndpointTypes = models.NormalizeEndpointTypes(config.EndpointTypes)
-			if err := tx.Save(config).Error; err != nil {
+			if err := tx.Omit(clause.Associations, "prompt_tokens", "completion_tokens").Save(config).Error; err != nil {
 				return fmt.Errorf("更新 %s: %w", config.ChannelModel, err)
 			}
 			if err := replaceEndpointTypeRows(tx, config.ID, config.EndpointTypes); err != nil {

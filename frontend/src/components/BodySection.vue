@@ -5,7 +5,7 @@
       <span class="payload__title">{{ title }}</span>
       <span class="payload__meta">{{ sizeLabel }}</span>
       <span v-if="prettyJSON" class="payload__meta">JSON</span>
-      <span v-if="headerEntries.length" class="payload__meta">{{ headerEntries.length }} 个请求头</span>
+      <span v-if="headerEntries.length" class="payload__meta">{{ headerEntries.length }} 个头部字段</span>
       <div class="payload__actions" @click.stop>
         <n-button v-if="showCurl" size="tiny" quaternary @click="copyCurl">
           <template #icon><n-icon><TerminalOutline /></n-icon></template>

@@ -45,7 +45,6 @@ type CreateModelConfigRequest struct {
 	Priority      int               `json:"priority" binding:"omitempty,min=-100,max=100"`
 	ProtocolMap   map[string]string `json:"protocol_map"`
 	EndpointTypes []string          `json:"endpoint_types" binding:"omitempty"`
-	KeyGroups     []string          `json:"key_groups" binding:"omitempty"`
 	TestPrompt    string            `json:"test_prompt" binding:"omitempty,max=4000"`
 	Remark        string            `json:"remark" binding:"omitempty,max=200"`
 }
@@ -58,10 +57,9 @@ type UpdateModelConfigRequest struct {
 	Priority      *int               `json:"priority" binding:"omitempty,min=-100,max=100"`
 	ProtocolMap   *map[string]string `json:"protocol_map"`
 	EndpointTypes []string           `json:"endpoint_types" binding:"omitempty"`
-	KeyGroups     []string           `json:"key_groups" binding:"omitempty"`
 	TestPrompt    *string            `json:"test_prompt" binding:"omitempty,max=4000"`
 	Status        string             `json:"status" binding:"omitempty,oneof=active inactive"`
-	Remark        string             `json:"remark" binding:"omitempty,max=200"`
+	Remark        *string            `json:"remark" binding:"omitempty,max=200"`
 }
 
 // CreateChannelModel 创建渠道模型配置
@@ -82,7 +80,7 @@ func (h *ChannelModelHandler) CreateChannelModel(c *gin.Context) {
 			slog.String("error", err.Error()),
 		)
 		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "invalid request format",
+			"error": "请求内容格式不正确",
 		})
 		return
 	}
@@ -95,14 +93,14 @@ func (h *ChannelModelHandler) CreateChannelModel(c *gin.Context) {
 			slog.String("error", err.Error()),
 		)
 		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": "failed to find channel",
+			"error": "查询渠道失败",
 		})
 		return
 	}
 
 	if channel == nil {
 		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "channel not found",
+			"error": "渠道不存在",
 		})
 		return
 	}
@@ -114,13 +112,9 @@ func (h *ChannelModelHandler) CreateChannelModel(c *gin.Context) {
 	}
 	for _, endpointType := range endpointTypes {
 		if _, err := endpoint.Get(endpointType); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "unsupported endpoint type: " + endpointType})
+			c.JSON(http.StatusBadRequest, gin.H{"error": "不支持的端点类型：" + endpointType})
 			return
 		}
-	}
-	keyGroups := req.KeyGroups
-	if len(keyGroups) == 0 {
-		keyGroups = []string{"Default"}
 	}
 	weight := req.Weight
 	if weight <= 0 {
@@ -140,7 +134,6 @@ func (h *ChannelModelHandler) CreateChannelModel(c *gin.Context) {
 		Priority:      req.Priority,
 		ProtocolMap:   protocolMap,
 		EndpointTypes: endpointTypes,
-		KeyGroups:     models.KeyGroups(keyGroups),
 		TestPrompt:    req.TestPrompt,
 		Status:        "active",
 		Remark:        req.Remark,
@@ -148,6 +141,10 @@ func (h *ChannelModelHandler) CreateChannelModel(c *gin.Context) {
 
 	// 保存到数据库
 	if err := h.modelConfigRepo.Create(c.Request.Context(), modelConfig); err != nil {
+		if isDuplicateError(err) {
+			c.JSON(http.StatusConflict, gin.H{"error": "该渠道已配置上游模型 " + modelConfig.ChannelModel})
+			return
+		}
 		h.logger.Error("保存模型配置异常",
 			slog.Uint64("channel_id", uint64(req.ChannelID)),
 			slog.String("channel_model", req.ChannelModel),
@@ -156,7 +153,7 @@ func (h *ChannelModelHandler) CreateChannelModel(c *gin.Context) {
 			slog.String("error", err.Error()),
 		)
 		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": "failed to create model config",
+			"error": "创建模型配置失败",
 		})
 		return
 	}
@@ -190,7 +187,7 @@ func (h *ChannelModelHandler) UpdateChannelModel(c *gin.Context) {
 	id, err := strconv.ParseUint(idStr, 10, 32)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "invalid config id",
+			"error": "模型配置 ID 无效",
 		})
 		return
 	}
@@ -201,7 +198,7 @@ func (h *ChannelModelHandler) UpdateChannelModel(c *gin.Context) {
 			slog.String("error", err.Error()),
 		)
 		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "invalid request format",
+			"error": "请求内容格式不正确",
 		})
 		return
 	}
@@ -214,14 +211,14 @@ func (h *ChannelModelHandler) UpdateChannelModel(c *gin.Context) {
 			slog.String("error", err.Error()),
 		)
 		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": "failed to find model config",
+			"error": "查询模型配置失败",
 		})
 		return
 	}
 
 	if modelConfig == nil {
 		c.JSON(http.StatusNotFound, gin.H{
-			"error": "model config not found",
+			"error": "模型配置不存在",
 		})
 		return
 	}
@@ -242,17 +239,8 @@ func (h *ChannelModelHandler) UpdateChannelModel(c *gin.Context) {
 	if req.ProtocolMap != nil {
 		modelConfig.ProtocolMap = *req.ProtocolMap
 	}
-	if sanitized, err := convert.SanitizeProtocolMap(modelConfig.ProtocolMap, modelConfig.EndpointTypes); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return
-	} else {
-		modelConfig.ProtocolMap = sanitized
-	}
 	if len(req.EndpointTypes) > 0 {
 		modelConfig.EndpointTypes = req.EndpointTypes
-	}
-	if len(req.KeyGroups) > 0 {
-		modelConfig.KeyGroups = models.KeyGroups(req.KeyGroups)
 	}
 	if req.TestPrompt != nil {
 		modelConfig.TestPrompt = *req.TestPrompt
@@ -260,20 +248,30 @@ func (h *ChannelModelHandler) UpdateChannelModel(c *gin.Context) {
 	if req.Status != "" {
 		modelConfig.Status = req.Status
 	}
-	if req.Remark != "" {
-		modelConfig.Remark = req.Remark
+	if req.Remark != nil {
+		modelConfig.Remark = *req.Remark
 	}
 	if modelConfig.Status == "active" {
 		for _, endpointType := range modelConfig.EndpointTypes {
 			if _, err := endpoint.Get(endpointType); err != nil {
-				c.JSON(http.StatusBadRequest, gin.H{"error": "unsupported endpoint type: " + endpointType})
+				c.JSON(http.StatusBadRequest, gin.H{"error": "不支持的端点类型：" + endpointType})
 				return
 			}
 		}
 	}
+	// 端点类型更新后再校验协议转换，否则会按旧端点误删或漏删转换规则
+	modelConfig.ProtocolMap, err = convert.SanitizeProtocolMap(modelConfig.ProtocolMap, modelConfig.EndpointTypes)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
 
 	// 保存更新
 	if err := h.modelConfigRepo.Update(c.Request.Context(), modelConfig); err != nil {
+		if isDuplicateError(err) {
+			c.JSON(http.StatusConflict, gin.H{"error": "该渠道已配置上游模型 " + modelConfig.ChannelModel})
+			return
+		}
 		h.logger.Error("模型配置更新异常",
 			slog.Uint64("config_id", id),
 			slog.Uint64("channel_id", uint64(modelConfig.ChannelID)),
@@ -283,7 +281,7 @@ func (h *ChannelModelHandler) UpdateChannelModel(c *gin.Context) {
 			slog.String("error", err.Error()),
 		)
 		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": "failed to update model config",
+			"error": "更新模型配置失败",
 		})
 		return
 	}
@@ -318,7 +316,7 @@ func (h *ChannelModelHandler) DeleteChannelModel(c *gin.Context) {
 	id, err := strconv.ParseUint(idStr, 10, 32)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "invalid config id",
+			"error": "模型配置 ID 无效",
 		})
 		return
 	}
@@ -331,14 +329,14 @@ func (h *ChannelModelHandler) DeleteChannelModel(c *gin.Context) {
 			slog.String("error", err.Error()),
 		)
 		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": "failed to find model config",
+			"error": "查询模型配置失败",
 		})
 		return
 	}
 
 	if modelConfig == nil {
 		c.JSON(http.StatusNotFound, gin.H{
-			"error": "model config not found",
+			"error": "模型配置不存在",
 		})
 		return
 	}
@@ -353,7 +351,7 @@ func (h *ChannelModelHandler) DeleteChannelModel(c *gin.Context) {
 			slog.String("error", err.Error()),
 		)
 		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": "failed to delete model config",
+			"error": "删除模型配置失败",
 		})
 		return
 	}
@@ -368,7 +366,7 @@ func (h *ChannelModelHandler) DeleteChannelModel(c *gin.Context) {
 	)
 
 	c.JSON(http.StatusOK, gin.H{
-		"message": "model config deleted successfully",
+		"message": "模型配置已删除",
 	})
 }
 
@@ -389,7 +387,7 @@ func (h *ChannelModelHandler) ToggleChannelModelStatus(c *gin.Context) {
 	id, err := strconv.ParseUint(idStr, 10, 32)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "invalid config id",
+			"error": "模型配置 ID 无效",
 		})
 		return
 	}
@@ -402,14 +400,14 @@ func (h *ChannelModelHandler) ToggleChannelModelStatus(c *gin.Context) {
 			slog.String("error", err.Error()),
 		)
 		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": "failed to find model config",
+			"error": "查询模型配置失败",
 		})
 		return
 	}
 
 	if modelConfig == nil {
 		c.JSON(http.StatusNotFound, gin.H{
-			"error": "model config not found",
+			"error": "模型配置不存在",
 		})
 		return
 	}
@@ -431,7 +429,7 @@ func (h *ChannelModelHandler) ToggleChannelModelStatus(c *gin.Context) {
 			slog.String("error", err.Error()),
 		)
 		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": "failed to update model config status",
+			"error": "更新模型配置状态失败",
 		})
 		return
 	}

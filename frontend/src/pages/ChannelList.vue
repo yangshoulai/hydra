@@ -53,7 +53,7 @@
             <n-button size="small" secondary :loading="batching" @click="openBatchWeight">设置权重</n-button>
             <n-button size="small" quaternary @click="checkedRowKeys = []">取消选择</n-button>
           </template>
-          <n-button size="small" type="primary" @click="handleCreate">
+          <n-button size="small" type="primary" @click="openWorkbench()">
             <template #icon>
               <n-icon>
                 <AddOutline />
@@ -68,15 +68,16 @@
           :columns="columns"
           :data="channels"
           :loading="loading"
-          :locale="tableLocale"
           :pagination="false"
           :single-line="false"
-          :scroll-x="1100"
+          :scroll-x="1024"
           :row-key="(row: Channel) => row.id"
           :checked-row-keys="checkedRowKeys"
           @update:checked-row-keys="(keys) => (checkedRowKeys = keys as number[])"
           @update:sorter="handleSorterChange"
-        />
+        >
+          <template #empty><table-empty :text="tableLocale.emptyText" /></template>
+        </n-data-table>
 
         <div class="table-pagination">
           <n-pagination
@@ -92,11 +93,7 @@
       </div>
     </section>
 
-    <ChannelEditorDrawer
-      v-model="showEditor"
-      :channel="editingChannel"
-      @saved="handleSaved"
-    />
+    <ChannelWorkbench v-model:show="showWorkbench" :channel-id="workbenchChannelId" :initial-tab="workbenchTab" @saved="fetchChannels" />
 
     <n-modal v-model:show="showCloneDialog" preset="card" title="克隆渠道" :style="{ width: '420px' }" :mask-closable="true">
       <n-form label-placement="top" size="medium">
@@ -127,18 +124,12 @@
         </n-space>
       </template>
     </n-modal>
-
-    <ModelManagementDialog
-      v-model="showModelManagement"
-      :channel-id="selectedChannel?.id || 0"
-      :channel-name="selectedChannel?.name || ''"
-      @refresh="fetchChannels"
-    />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, h, onMounted, reactive, ref, type Component } from 'vue'
+import TableEmpty from '@/components/TableEmpty.vue'
+import { computed, h, onMounted, reactive, ref } from 'vue'
 import {
   type DataTableColumns,
   NAlert,
@@ -155,24 +146,22 @@ import {
   NSelect,
   NSpace,
   NTag,
-  NTooltip,
 } from 'naive-ui'
-import { AddOutline, CopyOutline, LayersOutline, PowerOutline, SearchOutline, SettingsOutline, TrashOutline } from '@vicons/ionicons5'
+import { AddOutline, CopyOutline, CreateOutline, PowerOutline, SearchOutline, TrashOutline } from '@vicons/ionicons5'
 import type { Channel, ChannelListParams } from '@/types/channel'
 import { channelApi } from '@/services/channelService'
-import ChannelEditorDrawer from '@/components/ChannelEditorDrawer.vue'
-import ModelManagementDialog from '@/components/ModelManagementDialog.vue'
+import ChannelWorkbench, { type WorkbenchTab } from '@/components/channel/ChannelWorkbench.vue'
 import { getErrorMessage, toastApiError } from '@/utils/error'
 import { feedback } from '@/services/feedback'
 import { useRouteSearch } from '@/composables/useRouteSearch'
+import { renderActionIcon } from '@/utils/tableActions'
 
 const channels = ref<Channel[]>([])
 const loading = ref(false)
 const listError = ref('')
-const showEditor = ref(false)
-const showModelManagement = ref(false)
-const editingChannel = ref<Channel | null>(null)
-const selectedChannel = ref<Channel | null>(null)
+const showWorkbench = ref(false)
+const workbenchChannelId = ref(0)
+const workbenchTab = ref<WorkbenchTab>('connection')
 const togglingStatusMap = ref<Record<number, boolean>>({})
 const checkedRowKeys = ref<number[]>([])
 const batching = ref(false)
@@ -217,7 +206,11 @@ const pagination = reactive({
 })
 
 const tableLocale = computed(() => ({
-  emptyText: loading.value ? '加载中...' : '暂无渠道数据',
+  emptyText: loading.value
+    ? '加载中...'
+    : filters.name || filters.base_url || filters.status
+      ? '没有符合筛选条件的渠道'
+      : '还没有渠道，点击右上角「新建渠道」接入第一个上游',
 }))
 
 function getSortOrder(key: string) {
@@ -272,27 +265,27 @@ const columns = computed<DataTableColumns<Channel>>(() => [
       ),
   },
   {
-    title: '权重',
+    title: '模型',
+    key: 'model_count',
+    width: 130,
+    align: 'right',
+    render: (row) => renderCount(row, 'models', row.model_stats, '还没有模型'),
+  },
+  {
+    title: '密钥',
+    key: 'key_stats',
+    width: 130,
+    align: 'right',
+    render: (row) => renderCount(row, 'connection', row.key_stats, '还没有密钥'),
+  },
+  {
+    title: '默认权重',
     key: 'weight',
-    width: 120,
+    width: 100,
     align: 'right',
     sortable: true,
     sorter: 'default',
     sortOrder: getSortOrder('weight'),
-  },
-  {
-    title: '模型数',
-    key: 'model_count',
-    width: 120,
-    align: 'right',
-    render: (row) => `${row.model_stats?.active || 0} / ${row.model_stats?.inactive || 0}`,
-  },
-  {
-    title: '密钥数',
-    key: 'key_stats',
-    width: 120,
-    align: 'right',
-    render: (row) => `${row.key_stats?.active || 0} / ${row.key_stats?.inactive || 0}`,
   },
   {
     title: '更新时间',
@@ -304,24 +297,17 @@ const columns = computed<DataTableColumns<Channel>>(() => [
   {
     title: '操作',
     key: 'actions',
-    width: 200,
+    width: 150,
     fixed: 'right',
     align: 'center',
     render: (row) =>
       h(NSpace, { size: 4, justify: 'center', class: 'table-action-group' }, {
         default: () => [
           renderActionIcon({
-            tooltip: '基础/密钥',
-            ariaLabel: `编辑渠道 ${row.name} 的基础信息和密钥`,
-            icon: SettingsOutline,
-            type: 'primary',
-            onClick: () => handleEdit(row),
-          }),
-          renderActionIcon({
-            tooltip: '模型配置',
-            ariaLabel: `配置渠道 ${row.name} 的模型`,
-            icon: LayersOutline,
-            onClick: () => handleModelManagement(row),
+            tooltip: '编辑',
+            ariaLabel: `编辑渠道 ${row.name}`,
+            icon: CreateOutline,
+            onClick: () => openWorkbench(row.id),
           }),
           renderActionIcon({
             tooltip: '克隆',
@@ -330,10 +316,9 @@ const columns = computed<DataTableColumns<Channel>>(() => [
             onClick: () => openClone(row),
           }),
           renderActionIcon({
-            tooltip: row.status === 'active' ? '禁用' : '启用',
-            ariaLabel: `${row.status === 'active' ? '禁用' : '启用'}渠道 ${row.name}`,
+            tooltip: row.status === 'active' ? '停用' : '启用',
+            ariaLabel: `${row.status === 'active' ? '停用' : '启用'}渠道 ${row.name}`,
             icon: PowerOutline,
-            type: row.status === 'active' ? 'default' : 'success',
             loading: !!togglingStatusMap.value[row.id],
             onClick: () => handleToggleStatus(row),
           }),
@@ -349,37 +334,14 @@ const columns = computed<DataTableColumns<Channel>>(() => [
   },
 ])
 
-function renderActionIcon(options: {
-  tooltip: string
-  ariaLabel: string
-  icon: Component
-  type?: 'default' | 'primary' | 'error' | 'success'
-  loading?: boolean
-  onClick: () => void
-}) {
+/** 启用数 / 总数，点击直达工作台对应标签页 */
+function renderCount(row: Channel, tab: WorkbenchTab, stats: { active: number; inactive: number } | undefined, empty: string) {
+  const active = stats?.active || 0
+  const total = active + (stats?.inactive || 0)
   return h(
-    NTooltip,
-    null,
-    {
-      trigger: () =>
-        h(
-          NButton,
-          {
-            class: 'table-action-btn',
-            size: 'tiny',
-            quaternary: true,
-            type: options.type,
-            circle: true,
-            loading: options.loading,
-            'aria-label': options.ariaLabel,
-            onClick: options.onClick,
-          },
-          {
-            icon: () => h(NIcon, null, { default: () => h(options.icon) }),
-          },
-        ),
-      default: () => options.tooltip,
-    },
+    NButton,
+    { text: true, size: 'small', type: active ? 'default' : 'error', 'aria-label': `配置渠道 ${row.name}`, onClick: () => openWorkbench(row.id, tab) },
+    { default: () => (total ? (active === total ? `${total}` : `${active} / ${total} 启用`) : empty) },
   )
 }
 
@@ -444,24 +406,15 @@ function handleSorterChange(sorter: { columnKey: string; order: 'ascend' | 'desc
   fetchChannels()
 }
 
-function handleCreate() {
-  editingChannel.value = null
-  showEditor.value = true
-}
-
-function handleEdit(channel: Channel) {
-  editingChannel.value = channel
-  showEditor.value = true
-}
-
-function handleModelManagement(channel: Channel) {
-  selectedChannel.value = channel
-  showModelManagement.value = true
+function openWorkbench(id = 0, tab: WorkbenchTab = 'connection') {
+  workbenchChannelId.value = id
+  workbenchTab.value = tab
+  showWorkbench.value = true
 }
 
 async function handleToggleStatus(channel: Channel) {
   const nextStatus: 'active' | 'inactive' = channel.status === 'active' ? 'inactive' : 'active'
-  const actionText = nextStatus === 'active' ? '启用' : '禁用'
+  const actionText = nextStatus === 'active' ? '启用' : '停用'
 
   await feedback.dialog?.warning({
     title: '确认操作',
@@ -569,10 +522,6 @@ async function handleBatch(action: 'enable' | 'disable' | 'set_weight') {
   await run()
 }
 
-function handleSaved() {
-  fetchChannels()
-}
-
 let routeSearchApplied = false
 useRouteSearch({
   search: (keyword) => {
@@ -581,12 +530,7 @@ useRouteSearch({
     if (pagination.page !== 1) pagination.page = 1
     fetchChannels()
   },
-  open: (id) => {
-    channelApi
-      .get(id)
-      .then((channel) => handleEdit(channel))
-      .catch((err) => toastApiError(err, '打开渠道失败'))
-  },
+  open: (id) => openWorkbench(id),
 })
 
 onMounted(() => {

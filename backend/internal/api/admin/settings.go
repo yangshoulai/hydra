@@ -42,7 +42,7 @@ func (h *SettingsHandler) GetAllSettings(c *gin.Context) {
 	if err != nil {
 		h.logger.Error("获取系统配置异常", slog.String("error", err.Error()))
 		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": "Failed to get settings",
+			"error": "获取系统设置失败",
 		})
 		return
 	}
@@ -50,6 +50,9 @@ func (h *SettingsHandler) GetAllSettings(c *gin.Context) {
 	// 转换为 map 格式返回
 	settingsMap := make(map[string]string)
 	for _, setting := range settings {
+		if setting.Key == models.SettingSecurityJWTSecret {
+			continue // 签名密钥自动生成，不对外展示
+		}
 		settingsMap[setting.Key] = setting.Value
 	}
 
@@ -71,7 +74,7 @@ func (h *SettingsHandler) UpdateSettings(c *gin.Context) {
 	var req UpdateSettingsRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
-			"error":   "Invalid request body",
+			"error":   "请求内容格式不正确",
 			"message": err.Error(),
 		})
 		return
@@ -83,13 +86,13 @@ func (h *SettingsHandler) UpdateSettings(c *gin.Context) {
 		switch {
 		case errors.As(err, &validationErr):
 			c.JSON(http.StatusBadRequest, gin.H{
-				"error":   "Invalid setting value",
+				"error":   "配置值无效",
 				"message": validationErr.Error(),
 			})
 			return
 		case errors.As(err, &conflictErr):
 			c.JSON(http.StatusBadRequest, gin.H{
-				"error":   "Conflicting settings",
+				"error":   "配置冲突",
 				"message": conflictErr.Error(),
 			})
 			return
@@ -112,114 +115,7 @@ func (h *SettingsHandler) UpdateSettings(c *gin.Context) {
 	)
 
 	c.JSON(http.StatusOK, gin.H{
-		"message":     "Settings updated successfully",
-		"application": h.settingService.ApplicationStatus(),
-	})
-}
-
-// GetSetting 获取单个设置
-// GET /admin/api/settings/:key
-func (h *SettingsHandler) GetSetting(c *gin.Context) {
-	key := c.Param("key")
-	if key == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "Setting key is required",
-		})
-		return
-	}
-
-	setting, err := h.systemSettingRepo.GetByKey(c.Request.Context(), key)
-	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{
-			"error": "Setting not found",
-		})
-		return
-	}
-
-	c.JSON(http.StatusOK, gin.H{
-		"data": setting,
-	})
-}
-
-// UpdateSettingRequest 更新单个设置请求
-type UpdateSettingRequest struct {
-	Value string `json:"value" binding:"required"`
-}
-
-// UpdateSetting 更新单个设置
-// PUT /admin/api/settings/:key
-func (h *SettingsHandler) UpdateSetting(c *gin.Context) {
-	key := c.Param("key")
-	if key == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "Setting key is required",
-		})
-		return
-	}
-
-	var req UpdateSettingRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error":   "Invalid request body",
-			"message": err.Error(),
-		})
-		return
-	}
-
-	if err := h.settingService.ValidateSettingsPatch(c.Request.Context(), map[string]string{key: req.Value}); err != nil {
-		var validationErr *config.SettingValidationError
-		var conflictErr *config.SettingConflictError
-		switch {
-		case errors.As(err, &validationErr):
-			c.JSON(http.StatusBadRequest, gin.H{
-				"error":   "Invalid setting value",
-				"message": validationErr.Error(),
-			})
-			return
-		case errors.As(err, &conflictErr):
-			c.JSON(http.StatusBadRequest, gin.H{
-				"error":   "Conflicting settings",
-				"message": conflictErr.Error(),
-			})
-			return
-		}
-	}
-
-	if err := h.settingService.Set(c.Request.Context(), key, req.Value); err != nil {
-		var validationErr *config.SettingValidationError
-		if errors.As(err, &validationErr) {
-			c.JSON(http.StatusBadRequest, gin.H{
-				"error":   "Invalid setting value",
-				"message": validationErr.Error(),
-			})
-			return
-		}
-		var conflictErr *config.SettingConflictError
-		if errors.As(err, &conflictErr) {
-			c.JSON(http.StatusBadRequest, gin.H{
-				"error":   "Conflicting settings",
-				"message": conflictErr.Error(),
-			})
-			return
-		}
-		h.logger.Error("更新系统配置异常",
-			slog.String("key", key),
-			slog.String("error", err.Error()),
-		)
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"error":   "Failed to update setting",
-			"message": err.Error(),
-		})
-		return
-	}
-
-	h.logger.Info("系统配置已更新",
-		slog.String("key", key),
-		slog.String("value", safeSettingValueForAdminLog(key, req.Value)),
-	)
-
-	c.JSON(http.StatusOK, gin.H{
-		"message":     "Setting updated successfully",
+		"message":     "系统设置已保存",
 		"application": h.settingService.ApplicationStatus(),
 	})
 }
@@ -239,7 +135,7 @@ type TestNotificationRequest struct {
 func (h *SettingsHandler) TestNotification(c *gin.Context) {
 	if h.notificationSvc == nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": "notification service is not initialized",
+			"error": "通知服务未初始化",
 		})
 		return
 	}
@@ -247,7 +143,7 @@ func (h *SettingsHandler) TestNotification(c *gin.Context) {
 	var req TestNotificationRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
-			"error":   "Invalid request body",
+			"error":   "请求内容格式不正确",
 			"message": err.Error(),
 		})
 		return
@@ -260,7 +156,7 @@ func (h *SettingsHandler) TestNotification(c *gin.Context) {
 				slog.String("error", err.Error()),
 			)
 			c.JSON(http.StatusBadGateway, gin.H{
-				"error":   "Failed to send test notification",
+				"error":   "测试通知发送失败",
 				"message": err.Error(),
 			})
 			return
@@ -269,21 +165,21 @@ func (h *SettingsHandler) TestNotification(c *gin.Context) {
 		if err := h.notificationSvc.TestWebhook(c.Request.Context(), req.WebhookURL, req.WebhookFormat, req.WebhookSecret); err != nil {
 			h.logger.Warn("测试 Webhook 通知失败", slog.String("error", err.Error()))
 			c.JSON(http.StatusBadGateway, gin.H{
-				"error":   "Failed to send test notification",
+				"error":   "测试通知发送失败",
 				"message": err.Error(),
 			})
 			return
 		}
 	default:
 		c.JSON(http.StatusBadRequest, gin.H{
-			"error":   "Unsupported notification channel",
+			"error":   "不支持的通知渠道",
 			"message": "通知渠道仅支持 telegram 或 webhook",
 		})
 		return
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"message": "test notification sent successfully",
+		"message": "测试通知已发送",
 	})
 }
 
@@ -295,24 +191,6 @@ func (h *SettingsHandler) RegisterRoutes(router *gin.RouterGroup) {
 		settings.PUT("", h.UpdateSettings)
 		settings.POST("/restore", h.RestoreSettings)
 		settings.POST("/notifications/test", h.TestNotification)
-		settings.GET("/:key", h.GetSetting)
-		settings.PUT("/:key", h.UpdateSetting)
-	}
-}
-
-func safeSettingValueForAdminLog(key, value string) string {
-	switch key {
-	case models.SettingSecurityJWTSecret,
-		models.SettingNotificationTelegramBotToken,
-		models.SettingNotificationWebhookSecret,
-		models.SettingNotificationWebhookURL,
-		models.SettingMetricsToken:
-		if value == "" {
-			return ""
-		}
-		return "***"
-	default:
-		return value
 	}
 }
 

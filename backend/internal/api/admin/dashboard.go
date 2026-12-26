@@ -10,7 +10,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/yangshoulai/hydra/internal/service/admin"
-	"github.com/yangshoulai/hydra/internal/service/circuit"
 )
 
 // DashboardHandler 仪表盘处理器
@@ -19,8 +18,8 @@ type DashboardHandler struct {
 }
 
 type dashboardStreamFrame struct {
-	Metrics  *admin.DashboardMetrics   `json:"metrics"`
-	Circuits []circuit.BreakerSnapshot `json:"circuits"`
+	Metrics  *admin.DashboardMetrics `json:"metrics"`
+	Circuits []admin.CircuitStatus   `json:"circuits"`
 }
 
 type dashboardMetricsQuery struct {
@@ -53,7 +52,7 @@ func (h *DashboardHandler) GetMetrics(c *gin.Context) {
 	metrics, err := h.dashboardService.GetMetricsWithQPSRange(c.Request.Context(), admin.QPSRange(query.QPSRange))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
-			"error":   "Failed to get dashboard metrics",
+			"error":   "获取仪表盘指标失败",
 			"message": err.Error(),
 		})
 		return
@@ -76,7 +75,7 @@ func (h *DashboardHandler) GetQPSMetrics(c *gin.Context) {
 	metrics, err := h.dashboardService.GetQPSMetricsWithRange(c.Request.Context(), admin.QPSRange(query.QPSRange))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
-			"error":   "Failed to get QPS metrics",
+			"error":   "获取 QPS 指标失败",
 			"message": err.Error(),
 		})
 		return
@@ -93,7 +92,7 @@ func (h *DashboardHandler) GetSuccessRateMetrics(c *gin.Context) {
 	metrics, err := h.dashboardService.GetSuccessRateMetrics(c.Request.Context())
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
-			"error":   "Failed to get success rate metrics",
+			"error":   "获取成功率指标失败",
 			"message": err.Error(),
 		})
 		return
@@ -110,7 +109,7 @@ func (h *DashboardHandler) GetChannelHealthMetrics(c *gin.Context) {
 	metrics, err := h.dashboardService.GetChannelHealthMetrics(c.Request.Context())
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
-			"error":   "Failed to get channel health metrics",
+			"error":   "获取渠道健康指标失败",
 			"message": err.Error(),
 		})
 		return
@@ -127,7 +126,7 @@ func (h *DashboardHandler) GetCircuitStatus(c *gin.Context) {
 	circuits, err := h.dashboardService.GetCircuitStatus(c.Request.Context())
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
-			"error":   "Failed to get circuit status",
+			"error":   "获取熔断状态失败",
 			"message": err.Error(),
 		})
 		return
@@ -144,7 +143,7 @@ func (h *DashboardHandler) ClearCircuit(c *gin.Context) {
 	var req clearCircuitRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
-			"error":   "Invalid request",
+			"error":   "请求内容格式不正确",
 			"message": err.Error(),
 		})
 		return
@@ -155,17 +154,15 @@ func (h *DashboardHandler) ClearCircuit(c *gin.Context) {
 		switch {
 		case errors.Is(err, admin.ErrInvalidCircuitKind):
 			c.JSON(http.StatusBadRequest, gin.H{
-				"error":   "Invalid circuit kind",
-				"message": err.Error(),
+				"error": "熔断对象类型无效",
 			})
 		case errors.Is(err, admin.ErrCircuitTargetNotFound):
 			c.JSON(http.StatusNotFound, gin.H{
-				"error":   "Circuit target not found",
-				"message": err.Error(),
+				"error": "熔断对象不存在",
 			})
 		default:
 			c.JSON(http.StatusInternalServerError, gin.H{
-				"error":   "Failed to clear circuit status",
+				"error":   "清除熔断状态失败",
 				"message": err.Error(),
 			})
 		}
@@ -173,7 +170,7 @@ func (h *DashboardHandler) ClearCircuit(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"message": "circuit status cleared",
+		"message": "熔断状态已清除",
 		"data":    result,
 	})
 }
@@ -190,7 +187,7 @@ func (h *DashboardHandler) StreamMetrics(c *gin.Context) {
 	flusher, ok := c.Writer.(http.Flusher)
 	if !ok {
 		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": "streaming unsupported",
+			"error": "当前连接不支持流式推送",
 		})
 		return
 	}

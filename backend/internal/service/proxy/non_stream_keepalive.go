@@ -1,8 +1,6 @@
 package proxy
 
 import (
-	"context"
-	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -49,6 +47,7 @@ func newNonStreamKeepaliveController(
 
 	firstTimer := time.NewTimer(delay)
 	return &nonStreamKeepaliveController{
+		committed:  proxyCtx.ResponseStatusLocked, // 前一次尝试可能已经提交过响应头
 		ps:         ps,
 		c:          c,
 		proxyCtx:   proxyCtx,
@@ -161,8 +160,8 @@ func (kc *nonStreamKeepaliveController) writeKeepaliveWhitespace() error {
 }
 
 // handleNonStreamAttemptWithKeepalive 为非流式请求提供 JSON whitespace 保活。
-// 保活写出前可以按上游读取结果重试；
-// 保活写出后 HTTP 状态码已提交，后续失败只写错误 JSON body，不再重试。
+// 保活只写出 JSON 允许的空白字符，因此即使状态码已锁定为 200，失败后仍可换渠道重试；
+// 全部失败时在响应体中返回错误 JSON。
 func (ps *ProxyService) handleNonStreamAttemptWithKeepalive(
 	c *gin.Context,
 	proxyCtx *ProxyContext,
@@ -215,24 +214,13 @@ func (ps *ProxyService) handleNonStreamAttemptWithKeepalive(
 		return ps.finishTotalBudgetExceeded(c, proxyCtx, routeResult, attempt, respResult.err)
 	}
 
-	failureType, failureScope, errMsg := ps.classifyResponseErrorWithBody(upstreamResp, respResult.err)
+	failureType, failureScope, errMsg := ps.classifyResponseErrorWithBody(proxyCtx, upstreamResp, respResult.err)
 	if failureType != FailureTypeNone {
+		ps.applyUpstreamRetryAfter(proxyCtx, routeResult, upstreamResp, errMsg)
 		ps.captureUpstreamResponse(attempt, upstreamResp, proxyCtx.DebugMode)
 		drainAndCloseBody(upstreamResp)
-		if attempt != nil {
-			attempt.FailureType = failureType
-			attempt.FailureScope = failureScope
-		}
-		ps.finalizeAttempt(attempt, upstreamResp, false, errMsg)
-
-		cause := NewUpstreamCallError(errMsg)
-		if keepalive.committed {
-			return ps.finishNonStreamCommittedFailure(
-				c, proxyCtx, routeResult, attempt, upstreamResp,
-				cause, failureType, failureScope, stageNonStreamKeepalive, errMsg,
-			)
-		}
-		return NewRetryableProxyError(cause, failureType, failureScope, "上游调用失败")
+		ps.markAttemptRetry(attempt, upstreamResp, failureType, failureScope, stageUpstreamCall, errMsg)
+		return NewRetryableProxyError(NewUpstreamCallError(errMsg), failureType, failureScope, stageUpstreamCall)
 	}
 
 	if attempt != nil {
@@ -257,7 +245,7 @@ func (ps *ProxyService) handleNonStreamAttemptWithKeepalive(
 		return ps.handleNonStreamKeepaliveWaitError(c, proxyCtx, routeResult, attempt, waitErr)
 	}
 
-	return ps.finishNonStreamKeepaliveBody(c, proxyCtx, routeResult, upstreamResp, bodyResult.body, bodyResult.err, keepalive.committed)
+	return ps.finishNonStreamBody(c, proxyCtx, routeResult, upstreamResp, bodyResult.body, bodyResult.err)
 }
 
 func (ps *ProxyService) handleNonStreamKeepaliveWaitError(
@@ -271,33 +259,22 @@ func (ps *ProxyService) handleNonStreamKeepaliveWaitError(
 		ps.finalizeAttempt(attempt, nil, false, ErrRequestTotalTimeout.Error())
 		return ps.finishTotalBudgetExceeded(c, proxyCtx, routeResult, attempt, err)
 	}
-	if isClientCancelled(c, err) || errorsIsContextDone(err) {
-		ps.finalizeAttempt(attempt, nil, false, "client cancelled")
-		return ps.markClientCancelled(c, proxyCtx, err)
-	}
-
-	ps.logTraceDebug(proxyCtx.TraceID, "非流式保活等待失败", slog.String("error", err.Error()))
-	proxyCtx.LastError = err
-	proxyCtx.LastFailureStage = stageNonStreamKeepalive
-	ps.finalizeAttempt(attempt, nil, false, err.Error())
-	ps.recordRequestMetrics(false, proxyCtx.Model, nil, 0, 0)
-	return err
+	// 等待期间的其余错误来自向客户端写保活数据失败，等同于客户端断开
+	ps.finalizeAttempt(attempt, nil, false, "client cancelled")
+	return ps.markClientCancelled(c, proxyCtx, err)
 }
 
-func errorsIsContextDone(err error) bool {
-	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
-}
-
-func (ps *ProxyService) finishNonStreamKeepaliveBody(
+// finishNonStreamBody 处理读取完成的非流式响应：用量采集 → 错误识别与协议转换 → 转发 → 成功统计
+func (ps *ProxyService) finishNonStreamBody(
 	c *gin.Context,
 	proxyCtx *ProxyContext,
 	routeResult *RouteResult,
 	upstreamResp *http.Response,
 	body []byte,
 	readErr error,
-	committed bool,
 ) error {
 	attempt := proxyCtx.CurrentAttempt()
+	committed := proxyCtx.ResponseStatusLocked
 	ps.captureAttemptUsage(proxyCtx, attempt, routeResult, body)
 
 	if readErr != nil {
@@ -309,18 +286,8 @@ func (ps *ProxyService) finishNonStreamKeepaliveBody(
 			ps.finalizeAttempt(attempt, upstreamResp, false, "client cancelled")
 			return ps.markClientCancelled(c, proxyCtx, readErr)
 		}
-		ps.logTraceDebug(proxyCtx.TraceID, "读取非流式响应失败", slog.String("error", readErr.Error()))
-		proxyCtx.LastError = readErr
-		proxyCtx.LastFailureStage = stageNonStreamRead
-		ps.finalizeAttempt(attempt, upstreamResp, false, readErr.Error())
-		ps.recordRequestMetrics(false, proxyCtx.Model, routeResult, 0, 0)
-		if committed {
-			return ps.finishNonStreamCommittedFailure(
-				c, proxyCtx, routeResult, attempt, upstreamResp,
-				readErr, FailureTypeNone, FailureScopeNone, stageNonStreamRead, readErr.Error(),
-			)
-		}
-		return readErr
+		ps.markAttemptRetry(attempt, upstreamResp, FailureTypeSoft, FailureScopeModelConfig, stageNonStreamRead, readErr.Error())
+		return NewRetryableProxyError(readErr, FailureTypeSoft, FailureScopeModelConfig, stageNonStreamRead)
 	}
 
 	if attempt != nil {
@@ -332,14 +299,8 @@ func (ps *ProxyService) finishNonStreamKeepaliveBody(
 
 	body, convertErr := ps.convertNonStreamBody(proxyCtx, routeResult, upstreamResp, body)
 	if convertErr != nil {
-		if committed {
-			return ps.finishNonStreamCommittedFailure(
-				c, proxyCtx, routeResult, attempt, upstreamResp,
-				convertErr, FailureTypeSoft, FailureScopeModelConfig, stageNonStreamForward, convertErr.Error(),
-			)
-		}
-		ps.markAttemptRetry(attempt, upstreamResp, FailureTypeSoft, FailureScopeModelConfig, stageNonStreamForward, convertErr.Error())
-		return NewRetryableProxyError(convertErr, FailureTypeSoft, FailureScopeModelConfig, "协议转换失败")
+		ps.markAttemptRetry(attempt, upstreamResp, FailureTypeSoft, FailureScopeModelConfig, stageResponseInvalid, convertErr.Error())
+		return NewRetryableProxyError(convertErr, FailureTypeSoft, FailureScopeModelConfig, stageResponseInvalid)
 	}
 
 	responseReadyAt := time.Now()
@@ -349,7 +310,7 @@ func (ps *ProxyService) finishNonStreamKeepaliveBody(
 	)
 	if committed {
 		preparedBody := ps.responseForwarder.prepareNonStreamBody(
-			upstreamResp, body, routeResult.ChannelModel, routeResult.Model, proxyCtx.TraceID,
+			upstreamResp, body, routeResult.ChannelModel, routeResult.Model,
 		)
 		forwardResult, forwardErr = ps.responseForwarder.ForwardLockedNonStreamBody(c, preparedBody)
 	} else {
@@ -359,26 +320,13 @@ func (ps *ProxyService) finishNonStreamKeepaliveBody(
 	}
 
 	if forwardErr != nil {
-		if isClientCancelled(c, forwardErr) {
-			ps.finalizeAttempt(attempt, upstreamResp, false, "client cancelled")
-			return ps.markClientCancelled(c, proxyCtx, forwardErr)
+		if ps.isTotalBudgetExceeded(c, proxyCtx, forwardErr) {
+			ps.finalizeAttempt(attempt, upstreamResp, false, ErrRequestTotalTimeout.Error())
+			return ps.finishTotalBudgetExceeded(c, proxyCtx, routeResult, attempt, forwardErr)
 		}
-		ps.logTraceDebug(proxyCtx.TraceID, "响应转发失败", slog.String("error", forwardErr.Error()))
-		proxyCtx.LastError = forwardErr
-		proxyCtx.LastFailureStage = stageNonStreamForward
-		ps.finalizeAttempt(attempt, upstreamResp, false, forwardErr.Error())
-		ps.recordRequestMetrics(false, proxyCtx.Model, routeResult, 0, 0)
-		return forwardErr
-	}
-	if forwardResult == nil {
-		if committed {
-			return ps.finishNonStreamCommittedFailure(
-				c, proxyCtx, routeResult, attempt, upstreamResp,
-				ErrEmptyResponse, FailureTypeSoft, FailureScopeNone, stageNonStreamForward, "非流式响应为空",
-			)
-		}
-		ps.markAttemptRetry(attempt, upstreamResp, FailureTypeSoft, FailureScopeNone, stageNonStreamForward, ErrEmptyResponse.Error())
-		return NewRetryableProxyError(ErrEmptyResponse, FailureTypeSoft, FailureScopeNone, "非流式响应为空")
+		// 完整响应已经拿到，写出失败只可能是客户端断开
+		ps.finalizeAttempt(attempt, upstreamResp, false, "client cancelled")
+		return ps.markClientCancelled(c, proxyCtx, forwardErr)
 	}
 
 	if proxyCtx.DebugMode {
@@ -391,7 +339,7 @@ func (ps *ProxyService) finishNonStreamKeepaliveBody(
 	ps.finalizeAttempt(attempt, upstreamResp, true, "")
 
 	promptTokens, completionTokens := ps.recordAttemptSuccess(c, proxyCtx, routeResult, forwardResult.ResponseBody, false)
-	ps.logTraceInfo(proxyCtx.TraceID, "上游响应处理完成（非流式保活路径）",
+	ps.logTraceInfo(proxyCtx.TraceID, "上游响应处理完成（非流式）",
 		slog.Int("attempt", attemptNumber(attempt)),
 		slog.Duration("duration", time.Since(proxyCtx.AttemptStartTime)),
 		slog.Bool("keepalive_committed", committed),
@@ -399,61 +347,4 @@ func (ps *ProxyService) finishNonStreamKeepaliveBody(
 		slog.Int64("completion_tokens", completionTokens),
 	)
 	return nil
-}
-
-func (ps *ProxyService) finishNonStreamCommittedFailure(
-	c *gin.Context,
-	proxyCtx *ProxyContext,
-	routeResult *RouteResult,
-	attempt *AttemptRecord,
-	upstreamResp *http.Response,
-	cause error,
-	failureType FailureType,
-	failureScope FailureScope,
-	stage string,
-	message string,
-) error {
-	if cause == nil {
-		cause = ErrUpstreamCallFailed
-	}
-	if message == "" {
-		message = cause.Error()
-	}
-
-	if failureType != FailureTypeNone {
-		ps.recordFailure(routeResult, failureType, failureScope, message, proxyCtx.TraceID)
-	}
-
-	if attempt != nil {
-		attempt.FailureType = failureType
-		attempt.FailureScope = failureScope
-		attempt.FailureStage = stage
-		ps.finalizeAttempt(attempt, upstreamResp, false, message)
-	}
-
-	proxyCtx.LastError = cause
-	proxyCtx.LastFailureType = failureType
-	proxyCtx.LastFailureScope = failureScope
-	proxyCtx.LastFailureStage = stage
-	ps.recordRequestMetrics(false, proxyCtx.Model, routeResult, 0, 0)
-
-	responseBody, writeErr := ps.responseForwarder.ForwardLockedErrorBody(c, message, proxyCtx.TraceID)
-	if proxyCtx.DebugMode {
-		proxyCtx.ResponseBody = []byte(responseBody)
-	}
-	if writeErr != nil {
-		if isClientCancelled(c, writeErr) {
-			return ps.markClientCancelled(c, proxyCtx, writeErr)
-		}
-		ps.logTraceDebug(proxyCtx.TraceID, "状态码锁定后写出错误响应失败", slog.String("error", writeErr.Error()))
-		return writeErr
-	}
-
-	ps.logTraceInfo(proxyCtx.TraceID, "非流式保活已锁定状态码，失败不再重试",
-		slog.String("stage", stage),
-		slog.String("failure_type", string(failureType)),
-		slog.String("failure_scope", string(failureScope)),
-		slog.String("error", cause.Error()),
-	)
-	return cause
 }

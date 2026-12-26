@@ -5,16 +5,11 @@ export interface SystemSettings {
   [key: string]: string
 }
 
-export interface UpdateSettingsRequest {
-  settings: SystemSettings
- expected_settings?: SystemSettings
-}
-
-export interface Setting {
-  key: string
-  value: string
-  created_at: string
-  updated_at: string
+export interface ApplicationStatus {
+  /** pending_restart：需要重启服务的设置正在应用 */
+  state: 'applied' | 'pending_restart' | 'failed'
+  error?: string
+  listen_address?: string
 }
 
 export interface TestNotificationRequest {
@@ -28,33 +23,24 @@ export interface TestNotificationRequest {
 
 // Settings API client
 class SettingsService {
-  // 获取所有系统设置
-  async getAllSettings(): Promise<SystemSettings> {
+  /** 读取全部设置与应用状态 */
+  async load(): Promise<{ settings: SystemSettings; application: ApplicationStatus }> {
     const response = await apiClient.get('/admin/api/settings')
-    return response.data.data
+    return { settings: response.data.data, application: response.data.application || { state: 'applied' } }
   }
 
-  // 获取单个设置
-  async getSetting(key: string): Promise<Setting> {
-    const response = await apiClient.get(`/admin/api/settings/${key}`)
-    return response.data.data
+  async getAllSettings(): Promise<SystemSettings> {
+    return (await this.load()).settings
   }
 
-  // 批量更新设置
-  async updateSettings(request: UpdateSettingsRequest): Promise<{application?:{state:string;error?:string;listen_address?:string}}> {
-    const response=await apiClient.put('/admin/api/settings',request)
-    return response.data
-  }
-  async getApplicationStatus():Promise<{state:string;error?:string;listen_address?:string}> {
-    const response=await apiClient.get('/admin/api/settings')
-    return response.data.application || {state:'applied'}
+  /** 只提交变更项；expected 为修改前的值，与服务端不一致时拒绝保存 */
+  async update(settings: SystemSettings, expected: SystemSettings): Promise<ApplicationStatus> {
+    const response = await apiClient.put('/admin/api/settings', { settings, expected_settings: expected })
+    return response.data.application || { state: 'applied' }
   }
 
-  async restorePrevious():Promise<void>{ await apiClient.post('/admin/api/settings/restore') }
-
-  // 更新单个设置
-  async updateSetting(key: string, value: string): Promise<void> {
-    await apiClient.put(`/admin/api/settings/${key}`, { value })
+  async restorePrevious(): Promise<void> {
+    await apiClient.post('/admin/api/settings/restore')
   }
 
   // 测试通知渠道

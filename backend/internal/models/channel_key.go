@@ -12,7 +12,6 @@ type ChannelKey struct {
 	ChannelID       uint      `gorm:"not null;index" json:"channel_id"`
 	ChannelKeyValue string    `gorm:"column:channel_key_value;type:varchar(500);not null" json:"channel_key_value"`
 	Status          string    `gorm:"type:varchar(20);not null;default:'active'" json:"status"` // active, inactive
-	ChannelKeyGroup string    `gorm:"column:channel_key_group;type:varchar(100);not null;default:'Default'" json:"channel_key_group"`
 	Remark          string    `gorm:"type:varchar(200)" json:"remark"`
 
 	// Token 统计

@@ -12,9 +12,6 @@ import (
 // EndpointTypes 端点类型列表
 type EndpointTypes []string
 
-// KeyGroups 密钥分组列表
-type KeyGroups []string
-
 // NormalizeEndpointTypes 规范化端点类型列表。
 //
 // 空列表或全部为空时回退到 OpenAI Chat Completions，避免历史空值导致路由不可达。
@@ -73,35 +70,6 @@ func (e EndpointTypes) Value() (driver.Value, error) {
 	return json.Marshal(NormalizeEndpointTypes(e))
 }
 
-// Scan 实现 sql.Scanner 接口
-func (k *KeyGroups) Scan(value any) error {
-	if value == nil {
-		*k = []string{"Default"}
-		return nil
-	}
-
-	var bytes []byte
-	switch v := value.(type) {
-	case []byte:
-		bytes = v
-	case string:
-		bytes = []byte(v)
-	default:
-		*k = []string{"Default"}
-		return nil
-	}
-
-	return json.Unmarshal(bytes, k)
-}
-
-// Value 实现 driver.Valuer 接口
-func (k KeyGroups) Value() (driver.Value, error) {
-	if len(k) == 0 {
-		k = []string{"Default"}
-	}
-	return json.Marshal(k)
-}
-
 // ChannelModelConfig 渠道模型配置
 type ChannelModelConfig struct {
 	ID           uint      `gorm:"primarykey" json:"id"`
@@ -116,7 +84,6 @@ type ChannelModelConfig struct {
 	Priority      int           `gorm:"not null;default:0" json:"priority"`
 	Status        string        `gorm:"type:varchar(20);not null;default:'active'" json:"status"` // active, inactive
 	EndpointTypes EndpointTypes `gorm:"type:text;default:'[\"OpenAIChatCompletions\"]'" json:"endpoint_types"`
-	KeyGroups     KeyGroups     `gorm:"type:text;default:'[\"Default\"]'" json:"key_groups"`
 	// ProtocolMap 协议转换：客户端端点类型 → 上游实际协议。
 	// 例如 {"AnthropicMessages":"OpenAIChatCompletions"} 表示上游只提供 Chat 接口，
 	// 由网关把 Messages 请求/响应双向转换。未配置的端点按同协议透传。

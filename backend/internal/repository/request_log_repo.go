@@ -41,8 +41,10 @@ type RequestLogFilter struct {
 	ChannelID       uint
 	AccessTokenID   uint
 	EndpointType    string
-	// Status: "success" / "failed" / ""(全部)
-	Status    string
+	// Status: success / failed / pending / cancelled / interrupted，空为全部
+	Status string
+	// Converted 为 true 时只看经过协议转换的请求，false 时只看直通请求
+	Converted *bool
 	HasRetry  *bool
 	TraceID   string // 前缀匹配
 	ClientIP  string // 前缀匹配
@@ -236,7 +238,9 @@ func (r *RequestLogRepository) List(ctx context.Context, filter *RequestLogFilte
 		q = q.Where("model = ?", filter.Model)
 	}
 	if filter.ChannelID != 0 {
-		q = q.Where("final_channel_id = ?", filter.ChannelID)
+		// 包含中途调用过该渠道、最终由其他渠道完成的请求，便于排查渠道故障
+		q = q.Where("(final_channel_id = ? OR trace_id IN (?))", filter.ChannelID,
+			r.db.Model(&models.RequestLogAttempt{}).Select("trace_id").Where("channel_id = ?", filter.ChannelID))
 	}
 	if filter.AccessTokenID != 0 {
 		q = q.Where("access_token_id = ?", filter.AccessTokenID)
@@ -248,9 +252,21 @@ func (r *RequestLogRepository) List(ctx context.Context, filter *RequestLogFilte
 	case "success":
 		q = q.Where("processing_status = ? AND success = ?", "completed", true)
 	case "failed":
-		q = q.Where("processing_status <> ? AND success = ?", "pending", false)
+		// 客户端主动取消与服务中断不是上游失败，单独筛选
+		q = q.Where(failedCondition)
 	case "pending":
 		q = q.Where("processing_status = ?", "pending")
+	case "cancelled":
+		q = q.Where("(failure_stage = 'client_cancelled' OR status_code = 499)")
+	case "interrupted":
+		q = q.Where("processing_status = ?", "interrupted")
+	}
+	if filter.Converted != nil {
+		if *filter.Converted {
+			q = q.Where("upstream_endpoint_type <> '' AND upstream_endpoint_type <> endpoint_type")
+		} else {
+			q = q.Where("upstream_endpoint_type = '' OR upstream_endpoint_type IS NULL OR upstream_endpoint_type = endpoint_type")
+		}
 	}
 	if filter.HasRetry != nil {
 		if *filter.HasRetry {
@@ -335,6 +351,10 @@ func (r *RequestLogRepository) GetFull(ctx context.Context, traceID string) (*Re
 	return full, nil
 }
 
+// failedCondition 计入失败的请求：已完成、未成功，且不是客户端主动取消。
+// 取消与服务中断单独统计，不拉低渠道和模型的成功率。
+const failedCondition = `processing_status = 'completed' AND success = 0 AND COALESCE(failure_stage, '') <> 'client_cancelled' AND status_code <> 499`
+
 // AggregateSummary 获取指定时间之后的请求日志总览聚合
 func (r *RequestLogRepository) AggregateSummary(ctx context.Context, since time.Time) (*RequestLogSummary, error) {
 	var summary RequestLogSummary
@@ -346,7 +366,7 @@ func (r *RequestLogRepository) AggregateSummary(ctx context.Context, since time.
  COALESCE(SUM(CASE WHEN failure_stage = 'client_cancelled' OR status_code = 499 THEN 1 ELSE 0 END),0) AS cancelled_requests,
  COALESCE(SUM(CASE WHEN processing_status = 'interrupted' THEN 1 ELSE 0 END),0) AS interrupted_requests,
 			COALESCE(SUM(CASE WHEN success = 1 THEN 1 ELSE 0 END), 0) AS success_requests,
-			COALESCE(SUM(CASE WHEN processing_status = 'pending' OR success = 1 THEN 0 ELSE 1 END), 0) AS failed_requests,
+			COALESCE(SUM(CASE WHEN `+failedCondition+` THEN 1 ELSE 0 END), 0) AS failed_requests,
 			COALESCE(SUM(prompt_tokens), 0) AS total_prompt_tokens,
 			COALESCE(SUM(completion_tokens), 0) AS total_completion_tokens
 		`).
@@ -367,7 +387,7 @@ func (r *RequestLogRepository) AggregateQPSByMinute(ctx context.Context, since t
 			CAST(strftime('%s', created_at) AS INTEGER) / 60 AS minute_unix,
 			COUNT(*) AS total_requests,
 			COALESCE(SUM(CASE WHEN success = 1 THEN 1 ELSE 0 END), 0) AS success_requests,
-			COALESCE(SUM(CASE WHEN processing_status = 'pending' OR success = 1 THEN 0 ELSE 1 END), 0) AS failed_requests
+			COALESCE(SUM(CASE WHEN `+failedCondition+` THEN 1 ELSE 0 END), 0) AS failed_requests
 		`).
 		Where("created_at >= ?", since).
 		Group("minute_unix").
@@ -389,7 +409,7 @@ func (r *RequestLogRepository) AggregateByChannel(ctx context.Context, since tim
 			MAX(final_channel_name) AS channel_name,
 			COUNT(*) AS total_requests,
 			COALESCE(SUM(CASE WHEN success = 1 THEN 1 ELSE 0 END), 0) AS success_requests,
-			COALESCE(SUM(CASE WHEN processing_status = 'pending' OR success = 1 THEN 0 ELSE 1 END), 0) AS failed_requests,
+			COALESCE(SUM(CASE WHEN `+failedCondition+` THEN 1 ELSE 0 END), 0) AS failed_requests,
 			COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
 			COALESCE(SUM(completion_tokens), 0) AS completion_tokens
 		`).
@@ -413,7 +433,7 @@ func (r *RequestLogRepository) AggregateByModel(ctx context.Context, since time.
 			model AS model_name,
 			COUNT(*) AS total_requests,
 			COALESCE(SUM(CASE WHEN success = 1 THEN 1 ELSE 0 END), 0) AS success_requests,
-			COALESCE(SUM(CASE WHEN processing_status = 'pending' OR success = 1 THEN 0 ELSE 1 END), 0) AS failed_requests
+			COALESCE(SUM(CASE WHEN `+failedCondition+` THEN 1 ELSE 0 END), 0) AS failed_requests
 		`).
 		Where("created_at >= ?", since).
 		Where("model <> ''").
@@ -432,75 +452,59 @@ func (r *RequestLogRepository) DeleteByIDs(ctx context.Context, ids []uint) (int
 	if len(ids) == 0 {
 		return 0, nil
 	}
-
-	var deleted int64
-	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var logs []*models.RequestLog
-		if err := tx.Select("id", "trace_id").Where("processing_status <> ?", "pending").Where("id IN ?", ids).Find(&logs).Error; err != nil {
-			return err
-		}
-		if len(logs) == 0 {
-			deleted = 0
-			return nil
-		}
-
-		traceIDs := make([]string, 0, len(logs))
-		resolvedIDs := make([]uint, 0, len(logs))
-		for _, item := range logs {
-			traceIDs = append(traceIDs, item.TraceID)
-			resolvedIDs = append(resolvedIDs, item.ID)
-		}
-
-		if err := tx.Where("trace_id IN ?", traceIDs).Delete(&models.RequestLogAttempt{}).Error; err != nil {
-			return err
-		}
-		if err := tx.Where("trace_id IN ?", traceIDs).Delete(&models.RequestLogDetail{}).Error; err != nil {
-			return err
-		}
-
-		res := tx.Where("id IN ?", resolvedIDs).Delete(&models.RequestLog{})
-		if res.Error != nil {
-			return res.Error
-		}
-		deleted = res.RowsAffected
-		return nil
-	})
-
-	return deleted, err
+	return r.deleteWhere(ctx, "processing_status <> ? AND id IN ?", "pending", ids)
 }
 
 // DeleteAll 删除所有已完成或已中断的请求日志，并返回待清理的 Trace ID。
 func (r *RequestLogRepository) DeleteAll(ctx context.Context) ([]string, int64, error) {
-	var traceIDs []string
+	// 删除期间可能有请求完成，用 ID 上界保证返回的 Trace ID 与实际删除的记录一致
+	var maxID uint
+	if err := r.db.WithContext(ctx).Model(&models.RequestLog{}).Select("COALESCE(MAX(id), 0)").Scan(&maxID).Error; err != nil {
+		return nil, 0, err
+	}
+	pending, err := r.PendingTraceIDs(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	isPending := make(map[string]bool, len(pending))
+	for _, id := range pending {
+		isPending[id] = true
+	}
+	var all, traceIDs []string
+	if err := r.db.WithContext(ctx).Model(&models.RequestLog{}).Where("id <= ?", maxID).Pluck("trace_id", &all).Error; err != nil {
+		return nil, 0, err
+	}
+	for _, id := range all {
+		if !isPending[id] {
+			traceIDs = append(traceIDs, id)
+		}
+	}
+	deleted, err := r.deleteWhere(ctx, "processing_status <> ? AND id <= ?", "pending", maxID)
+	if err != nil {
+		return nil, 0, err
+	}
+	return traceIDs, deleted, nil
+}
+
+// deleteWhere 在一个事务内删除符合条件的日志及其详情、尝试记录。
+// 关联表使用子查询，避免数据量大时超出 SQLite 的绑定变量上限。
+func (r *RequestLogRepository) deleteWhere(ctx context.Context, condition string, args ...any) (int64, error) {
 	var deleted int64
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var logs []*models.RequestLog
-		if err := tx.Select("id", "trace_id").Where("processing_status <> ?", "pending").Find(&logs).Error; err != nil {
+		target := func() *gorm.DB {
+			return tx.Model(&models.RequestLog{}).Select("trace_id").Where(condition, args...)
+		}
+		if err := tx.Where("trace_id IN (?)", target()).Delete(&models.RequestLogAttempt{}).Error; err != nil {
 			return err
 		}
-		if len(logs) == 0 {
-			return nil
-		}
-		ids := make([]uint, 0, len(logs))
-		traceIDs = make([]string, 0, len(logs))
-		for _, item := range logs {
-			ids = append(ids, item.ID)
-			traceIDs = append(traceIDs, item.TraceID)
-		}
-		if err := tx.Where("trace_id IN ?", traceIDs).Delete(&models.RequestLogAttempt{}).Error; err != nil {
+		if err := tx.Where("trace_id IN (?)", target()).Delete(&models.RequestLogDetail{}).Error; err != nil {
 			return err
 		}
-		if err := tx.Where("trace_id IN ?", traceIDs).Delete(&models.RequestLogDetail{}).Error; err != nil {
-			return err
-		}
-		res := tx.Where("id IN ?", ids).Delete(&models.RequestLog{})
-		if res.Error != nil {
-			return res.Error
-		}
+		res := tx.Where(condition, args...).Delete(&models.RequestLog{})
 		deleted = res.RowsAffected
-		return nil
+		return res.Error
 	})
-	return traceIDs, deleted, err
+	return deleted, err
 }
 
 func (r *RequestLogRepository) TraceIDsByIDs(ctx context.Context, ids []uint) ([]string, error) {
@@ -518,18 +522,5 @@ func (r *RequestLogRepository) PendingTraceIDs(ctx context.Context) ([]string, e
 // DeleteOlderThan 删除 created_at 早于指定时间的所有日志（包含三张表）
 // 返回删除的主记录条数。
 func (r *RequestLogRepository) DeleteOlderThan(ctx context.Context, before time.Time) (int64, error) {
-	var deleted int64
-	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		stale := tx.Model(&models.RequestLog{}).Select("trace_id").Where("created_at < ? AND processing_status <> ?", before, "pending")
-		if err := tx.Where("trace_id IN (?)", stale).Delete(&models.RequestLogAttempt{}).Error; err != nil {
-			return err
-		}
-		if err := tx.Where("trace_id IN (?)", stale).Delete(&models.RequestLogDetail{}).Error; err != nil {
-			return err
-		}
-		res := tx.Where("created_at < ? AND processing_status <> ?", before, "pending").Delete(&models.RequestLog{})
-		deleted = res.RowsAffected
-		return res.Error
-	})
-	return deleted, err
+	return r.deleteWhere(ctx, "created_at < ? AND processing_status <> ?", before, "pending")
 }

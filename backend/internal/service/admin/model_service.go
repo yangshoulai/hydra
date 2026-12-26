@@ -342,7 +342,7 @@ type ModelListResponse struct {
 type ModelListItem struct {
 	models.Model
 	ChannelCount int64 `json:"channel_count"`
-	// Available 当前是否可被调用（有启用渠道、匹配分组的可用密钥且未熔断），即是否出现在 /v1/models
+	// Available 当前是否可被调用（有启用渠道、可用密钥且未熔断），即是否出现在 /v1/models
 	Available bool `json:"available"`
 }
 
@@ -460,9 +460,47 @@ func (s *ModelService) Vendors(ctx context.Context) ([]VendorOption, error) {
 	return options, nil
 }
 
-// ListWithActiveChannelConfigs 查询有激活渠道配置的模型列表（对外API用）
-func (s *ModelService) ListWithActiveChannelConfigs(ctx context.Context) ([]models.Model, error) {
-	return s.modelRepo.ListWithActiveChannelConfigs(ctx)
+// EnsureModels 为尚不存在的统一模型建档，返回新建的名称。
+// 能在模型库中唯一匹配的使用模型库元数据，否则只记录名称，后续同步时继续尝试匹配。
+func (s *ModelService) EnsureModels(ctx context.Context, names []string) ([]string, error) {
+	created := []string{}
+	existing, err := s.modelRepo.ExistingNames(ctx, names)
+	if err != nil {
+		return created, err
+	}
+	missing := make([]string, 0, len(names))
+	for _, name := range names {
+		if name = strings.TrimSpace(name); name == "" || existing[strings.ToLower(name)] {
+			continue
+		}
+		existing[strings.ToLower(name)] = true
+		missing = append(missing, name)
+	}
+	if len(missing) == 0 {
+		return created, nil
+	}
+	entries, err := s.catalogRepo.All(ctx)
+	if err != nil {
+		return created, err
+	}
+	index := modelcatalog.NewIndex(entries)
+	now := time.Now()
+	for _, name := range missing {
+		model := &models.Model{Name: name, ModelSpec: normalizeSpec(models.ModelSpec{}), Source: models.ModelSourceManual, AutoSync: true}
+		if entry := index.Match(name, "", nil); entry != nil {
+			id := entry.ID
+			model.CatalogID = &id
+			modelcatalog.ApplyEntry(model, entry)
+			model.SyncedAt = &now
+		}
+		if err := s.modelRepo.Create(ctx, model); err != nil {
+			return created, err
+		}
+		created = append(created, name)
+	}
+	s.pricesChanged()
+	s.logger.Info("已自动创建统一模型", slog.Int("count", len(created)))
+	return created, nil
 }
 
 // FindByID 根据 ID 查询统一模型

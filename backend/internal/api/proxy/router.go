@@ -61,6 +61,7 @@ func RegisterRoutes(
 
 		// 注册 /models 端点
 		v1.GET("/models", modelsHandler.Handle)
+		v1.GET("/models/*model", modelsHandler.HandleOne)
 	}
 
 	logger.Info("代理路由注册成功", slog.String("prefix", "/v1"))

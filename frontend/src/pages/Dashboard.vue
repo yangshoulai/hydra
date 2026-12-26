@@ -49,7 +49,7 @@
           <div class="metric-card__content">
             <div class="metric-card__label">成功率</div>
             <div class="metric-card__value">
-              <template v-if="completedRequests"><n-number-animation :from="0" :to="metrics?.success_rate || 0" :precision="1" :active="true" /><span class="metric-card__unit">%</span></template><span v-else>—</span>
+              <template v-if="completedRequests"><n-number-animation :from="0" :to="metrics?.success_rate || 0" :precision="1" :active="true" /><span class="metric-card__unit">%</span></template>
             </div>
             <div class="metric-card__subtext">{{ completedRequests ? `已结束 ${completedRequests} 次 · 失败率 ${(100 - (metrics?.success_rate || 0)).toFixed(1)}%` : '暂无已结束请求' }}</div>
           </div>
@@ -102,9 +102,9 @@
             <n-icon :component="CubeOutline" />
           </div>
           <div class="metric-card__content">
-            <div class="metric-card__label">统一模型</div>
+            <div class="metric-card__label">可调用模型</div>
             <div class="metric-card__value">{{ metrics?.model_stats?.active_models || 0 }}</div>
-            <div class="metric-card__subtext">已启用模型数</div>
+            <div class="metric-card__subtext">当前有可用路由的模型</div>
           </div>
         </div>
 
@@ -174,12 +174,13 @@
             :columns="channelColumns"
             :data="metrics?.channel_health_list || []"
             :loading="isLoading"
-            :locale="tableLocale"
             :pagination="false"
             :single-line="false"
             striped
-            :scroll-x="860"
-          />
+            :scroll-x="950"
+          >
+            <template #empty><table-empty :text="tableLocale.emptyText" /></template>
+          </n-data-table>
         </div>
       </section>
 
@@ -193,14 +194,13 @@
             :columns="circuitColumns"
             :data="circuits"
             :loading="isLoading"
-            :locale="{
-              emptyText: isLoading ? '指标加载中...' : '当前全部渠道密钥与模型运行正常',
-            }"
             :pagination="false"
             :single-line="false"
             striped
             :scroll-x="980"
-          />
+          >
+            <template #empty><table-empty :text="isLoading ? '指标加载中...' : '当前全部渠道密钥与模型运行正常'" /></template>
+          </n-data-table>
         </div>
       </section>
 
@@ -215,12 +215,13 @@
             :columns="modelColumns"
             :data="metrics?.model_stats?.model_list || []"
             :loading="isLoading"
-            :locale="tableLocale"
             :pagination="false"
             :single-line="false"
             striped
             :scroll-x="700"
-          />
+          >
+            <template #empty><table-empty :text="tableLocale.emptyText" /></template>
+          </n-data-table>
         </div>
       </section>
     </template>
@@ -228,7 +229,9 @@
 </template>
 
 <script setup lang="ts">
+import TableEmpty from '@/components/TableEmpty.vue'
 import { computed, h, onMounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import {
   type DataTableColumns,
   NAlert,
@@ -240,7 +243,6 @@ import {
   NSpace,
   NTag,
   NText,
-  NTooltip,
   useDialog,
   useMessage,
 } from 'naive-ui'
@@ -266,6 +268,7 @@ import type {
 } from '@/services/dashboardService'
 import { dashboardService } from '@/services/dashboardService'
 import { getErrorMessage } from '@/utils/error'
+import { renderActionIcon } from '@/utils/tableActions'
 import { formatCompactNumber, formatUSD } from '@/utils/number'
 import { useEventStream } from '@/composables/useEventStream'
 import QpsChart from '@/components/QpsChart.vue'
@@ -282,6 +285,7 @@ const fallbackError = ref<Error | null>(null)
 const lastUpdatedAt = ref('')
 const qpsRange = ref<DashboardQPSRange>('1h')
 const clearingCircuitKeys = ref(new Set<string>())
+const router = useRouter()
 const dialog = useDialog()
 const message = useMessage()
 
@@ -381,6 +385,20 @@ const channelNameMap = computed(() => {
   return map
 })
 
+/** 失败次数：有失败时可直接跳到近 24 小时的失败日志 */
+function failedLink(count: number, query: Record<string, string>) {
+  if (!count) return '0'
+  return h(
+    NButton,
+    {
+      text: true,
+      type: 'error',
+      onClick: () => void router.push({ path: '/logs', query: { ...query, status: 'failed', start_at_ms: String(Date.now() - 86400_000), end_at_ms: String(Date.now()) } }),
+    },
+    { default: () => formatCompactNumber(count) },
+  )
+}
+
 const channelColumns: DataTableColumns<ChannelHealthInfo> = [
   {
     title: '渠道',
@@ -419,7 +437,14 @@ const channelColumns: DataTableColumns<ChannelHealthInfo> = [
     key: 'success_rate',
     width: 120,
     align: 'right',
-    render: (row) => `${row.success_rate.toFixed(2)}%`,
+    render: (row) => (row.total_requests > 0 ? `${row.success_rate.toFixed(1)}%` : ''),
+  },
+  {
+    title: '失败',
+    key: 'failed_requests',
+    width: 90,
+    align: 'right',
+    render: (row) => failedLink(row.failed_requests, { channel_id: String(row.channel_id) }),
   },
   {
     title: '密钥健康',
@@ -429,6 +454,8 @@ const channelColumns: DataTableColumns<ChannelHealthInfo> = [
     render: (row) => `${row.healthy_keys} / ${row.total_keys}`,
   },
 ]
+
+const circuitStateLabels: Record<CircuitSnapshot['state'], string> = { cooling: '熔断冷却', rate_limited: '限流冷却', inactive: '已停用' }
 
 const circuitColumns: DataTableColumns<CircuitSnapshot> = [
   {
@@ -442,9 +469,8 @@ const circuitColumns: DataTableColumns<CircuitSnapshot> = [
         {
           size: 'small',
           bordered: false,
-          type: row.kind === 'key' ? 'warning' : 'info',
         },
-        { default: () => (row.kind === 'key' ? '密钥' : '模型') },
+        { default: () => (row.kind === 'key' ? '密钥' : '渠道模型') },
       ),
   },
   {
@@ -455,17 +481,11 @@ const circuitColumns: DataTableColumns<CircuitSnapshot> = [
     render: (row) => channelNameMap.value.get(row.channel_id) || `渠道 #${row.channel_id}`,
   },
   {
-    title: '标识',
-    key: 'identifier',
-    minWidth: 150,
+    title: '密钥 / 渠道模型',
+    key: 'name',
+    minWidth: 200,
     ellipsis: { tooltip: true },
-    render: (row) => {
-      if (row.kind === 'key') {
-        const tail = String(row.id).slice(-4).padStart(4, '0')
-        return h(NText, { code: true }, { default: () => `Key ****${tail}` })
-      }
-      return h(NText, { code: true }, { default: () => `ModelConfig #${row.id}` })
-    },
+    render: (row) => row.name || `#${row.id}`,
   },
   {
     title: '连续失败',
@@ -485,9 +505,9 @@ const circuitColumns: DataTableColumns<CircuitSnapshot> = [
         {
           size: 'small',
           bordered: false,
-          type: row.state === 'cooling' ? 'warning' : 'default',
+          type: row.state === 'inactive' ? 'error' : 'default',
         },
-        { default: () => (row.state === 'cooling' ? '冷却中' : '停用') },
+        { default: () => (circuitStateLabels[row.state]) },
       ),
   },
   {
@@ -495,7 +515,7 @@ const circuitColumns: DataTableColumns<CircuitSnapshot> = [
     key: 'remaining_sec',
     width: 120,
     align: 'right',
-    render: (row) => (row.state === 'cooling' ? formatRemainingSeconds(row.remaining_sec) : ''),
+    render: (row) => (row.state !== 'inactive' ? formatRemainingSeconds(row.remaining_sec) : ''),
   },
   {
     title: '操作',
@@ -504,30 +524,13 @@ const circuitColumns: DataTableColumns<CircuitSnapshot> = [
     fixed: 'right',
     align: 'center',
     render: (row) =>
-      h(
-        NTooltip,
-        null,
-        {
-          trigger: () =>
-            h(
-              NButton,
-              {
-                class: 'table-action-btn',
-                size: 'tiny',
-                quaternary: true,
-                circle: true,
-                type: 'success',
-                loading: isClearingCircuit(row),
-                'aria-label': getClearCircuitTooltip(row),
-                onClick: () => handleClearCircuitConfirm(row),
-              },
-              {
-                icon: () => h(NIcon, null, { default: () => h(RefreshOutline) }),
-              },
-            ),
-          default: () => getClearCircuitTooltip(row),
-        },
-      ),
+      renderActionIcon({
+        tooltip: getClearCircuitTooltip(row),
+        ariaLabel: getClearCircuitTooltip(row),
+        icon: RefreshOutline,
+        loading: isClearingCircuit(row),
+        onClick: () => handleClearCircuitConfirm(row),
+      }),
   },
 ]
 
@@ -558,14 +561,14 @@ const modelColumns: DataTableColumns<ModelDetailInfo> = [
     key: 'failed_requests',
     width: 120,
     align: 'right',
-    render: (row) => formatCompactNumber(row.failed_requests),
+    render: (row) => failedLink(row.failed_requests, { model: row.model_name }),
   },
   {
     title: '成功率',
     key: 'success_rate',
     width: 120,
     align: 'right',
-    render: (row) => `${row.success_rate.toFixed(2)}%`,
+    render: (row) => (row.total_requests > 0 ? `${row.success_rate.toFixed(1)}%` : ''),
   },
 ]
 

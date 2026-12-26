@@ -249,9 +249,31 @@ func (s *DashboardService) GetChannelHealthMetrics(ctx context.Context) (*Dashbo
 	}, nil
 }
 
+// CircuitStatus 熔断状态，附带便于识别的对象名称
+type CircuitStatus struct {
+	circuit.BreakerSnapshot
+	Name string `json:"name"` // 密钥备注（缺省为脱敏密钥）或渠道模型名
+}
+
 // GetCircuitStatus 获取熔断状态快照
-func (s *DashboardService) GetCircuitStatus(_ context.Context) ([]circuit.BreakerSnapshot, error) {
-	return s.circuitManager.SnapshotBreakers(), nil
+func (s *DashboardService) GetCircuitStatus(ctx context.Context) ([]CircuitStatus, error) {
+	snapshots := s.circuitManager.SnapshotBreakers()
+	result := make([]CircuitStatus, 0, len(snapshots))
+	for _, snapshot := range snapshots {
+		item := CircuitStatus{BreakerSnapshot: snapshot}
+		if snapshot.Kind == "key" {
+			if key, err := s.channelKeyRepo.FindByID(ctx, snapshot.ID); err == nil && key != nil {
+				item.Name = key.Remark
+				if item.Name == "" {
+					item.Name = models.MaskToken(key.ChannelKeyValue)
+				}
+			}
+		} else if config, err := s.modelConfigRepo.FindByID(ctx, snapshot.ID); err == nil && config != nil {
+			item.Name = config.ChannelModel
+		}
+		result = append(result, item)
+	}
+	return result, nil
 }
 
 // ClearCircuit 手动清除熔断状态

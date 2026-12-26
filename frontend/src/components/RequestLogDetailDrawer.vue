@@ -24,7 +24,7 @@
             <span class="overview__endpoint">
               <span class="overview__method">{{ full.log.method }}</span>{{ full.log.path }}
             </span>
-            <span class="overview__time">{{ formatTime(full.log.created_at) }}</span>
+            <span class="overview__time">{{ formatDateTime(full.log.created_at) }}</span>
           </div>
           <div class="overview__stats">
             <div v-for="stat in overviewStats" :key="stat.label" class="stat">
@@ -39,20 +39,33 @@
         <section v-if="!full.log.success && full.log.processing_status !== 'pending' && (full.log.error_message || full.log.failure_stage)" class="failure">
           <div class="failure__head">
             <span class="failure__title">失败原因</span>
-            <span v-if="full.log.failure_stage" class="failure__tag">阶段 {{ full.log.failure_stage }}</span>
-            <span v-if="full.log.failure_type" class="failure__tag">类型 {{ full.log.failure_type }}</span>
-            <span v-if="full.log.failure_scope" class="failure__tag">范围 {{ full.log.failure_scope }}</span>
+            <span v-if="labelOf(FAILURE_STAGE_LABELS, full.log.failure_stage)" class="failure__tag">{{ labelOf(FAILURE_STAGE_LABELS, full.log.failure_stage) }}</span>
+            <span v-if="labelOf(FAILURE_TYPE_LABELS, full.log.failure_type)" class="failure__tag">{{ labelOf(FAILURE_TYPE_LABELS, full.log.failure_type) }}</span>
+            <span v-if="labelOf(FAILURE_SCOPE_LABELS, full.log.failure_scope)" class="failure__tag">范围：{{ labelOf(FAILURE_SCOPE_LABELS, full.log.failure_scope) }}</span>
           </div>
           <pre v-if="full.log.error_message" class="failure__message">{{ full.log.error_message }}</pre>
         </section>
 
-        <RequestReplayPanel
-          v-if="full.has_request_body"
-          :trace-id="full.log.trace_id"
-          :model="full.log.model"
-          :endpoint-type="full.log.endpoint_type"
-          :default-config-id="full.log.final_model_config_id || undefined"
-        />
+        <!-- 路由过程 -->
+        <section class="block">
+          <div class="block__head">
+            <h4 class="block__title">路由过程</h4>
+            <span v-if="full.attempts.length > 0 && !hasAnyLogFile" class="block__hint">在设置中开启「记录调用日志」后可下载上游报文正文</span>
+          </div>
+          <RouteTracePanel v-if="full.log.route_failure" :trace="full.log.route_failure" default-open failed />
+          <AttemptTimeline
+            v-if="full.attempts.length > 0"
+            :class="{ 'timeline--after-failure': full.log.route_failure }"
+            :log="full.log"
+            :attempts="full.attempts"
+            @download="downloadAttempt"
+          />
+          <n-empty
+            v-else-if="!full.log.route_failure"
+            size="small"
+            :description="full.log.processing_status === 'pending' ? '正在选择路由…' : '请求在调用上游之前已结束，没有上游调用记录'"
+          />
+        </section>
 
         <!-- 请求信息 -->
         <section class="block">
@@ -65,8 +78,8 @@
           </dl>
         </section>
 
-        <!-- Token 用量 -->
-        <section class="block">
+        <!-- Token 用量：没有调用过上游的请求不展示 -->
+        <section v-if="full.attempts.length > 0" class="block">
           <TokenUsageDetails
             :usage="full.log.usage"
             :legacy-input="full.log.prompt_tokens"
@@ -75,121 +88,48 @@
           />
         </section>
 
-        <!-- 报文 -->
-        <section class="block block--flush">
-          <n-tabs type="segment" size="small" animated class="log-tabs">
-            <n-tab-pane name="client" tab="客户端报文">
-              <div class="tab-body">
-                <div v-if="clientLogAttempt !== null" class="tab-toolbar">
-                  <n-button size="small" @click="downloadClientLog">
-                    <template #icon><n-icon><DownloadOutline /></n-icon></template>
-                    下载完整日志
-                  </n-button>
-                </div>
-                <template v-if="full.detail">
-                  <BodySection
-                    title="请求"
-                    :method="full.log.method"
-                    :url="full.log.path"
-                    :headers-json="full.detail.request_headers_json"
-                    :body="full.detail.request_body"
-                    :body-size="full.detail.request_body_size"
-                    :body-available-in-file="clientLogAttempt !== null || full.attempts.some(a => a.has_log_file)"
-                    :show-curl="true"
-                    :filename-prefix="`${full.log.trace_id}_client_request`"
-                  />
-                  <BodySection
-                    title="响应"
-                    :headers-json="full.detail.response_headers_json"
-                    :body="full.detail.response_body"
-                    :body-size="full.detail.response_body_size"
-                    :body-available-in-file="clientLogAttempt !== null"
-                    :filename-prefix="`${full.log.trace_id}_client_response`"
-                  />
-                </template>
-                <n-empty v-else description="请求仍在处理中，头信息稍后可查看" />
-              </div>
-            </n-tab-pane>
-
-            <n-tab-pane name="upstream" :tab="`上游调用 · ${full.attempts.length}`">
-              <div class="tab-body">
-                <p v-if="full.attempts.length > 0 && !hasAnyAttemptPayload" class="tab-hint">
-                  请求和响应头始终记录；开启「记录调用日志」后可下载完整正文和流式内容。
-                </p>
-                <ol v-if="full.attempts.length > 0" class="timeline">
-                  <li
-                    v-for="a in full.attempts"
-                    :key="a.id"
-                    class="timeline__item"
-                    :class="{ 'timeline__item--failed': !a.success, 'timeline__item--final': a === lastAttempt && a.success }"
-                  >
-                    <span class="timeline__dot">{{ a.attempt_num }}</span>
-                    <div class="attempt">
-                      <div class="attempt__head">
-                        <div class="attempt__title">
-                          <span class="attempt__channel">{{ a.channel_name }}</span>
-                          <span v-if="a.model || a.channel_model" class="attempt__route">
-                            {{ a.model }}<template v-if="a.channel_model && a.channel_model !== a.model"> → {{ a.channel_model }}</template>
-                          </span>
-                        </div>
-                        <div class="attempt__badges">
-                          <span v-if="a === lastAttempt && a.success" class="final-badge">最终响应</span>
-                          <span class="status-pill status-pill--small" :class="`status-pill--${a.success ? 'success' : 'error'}`">
-                            {{ attemptStatus(a) }}
-                          </span>
-                          <span class="attempt__duration">{{ formatDuration(a.duration_ms) }}</span>
-                          <n-button
-                            size="tiny"
-                            quaternary
-                            :disabled="!a.has_log_file"
-                            :title="a.has_log_file ? '下载本次调用日志' : '本次调用没有可下载的调试日志'"
-                            @click.stop="downloadAttempt(a)"
-                          >
-                            <template #icon><n-icon><DownloadOutline /></n-icon></template>
-                          </n-button>
-                        </div>
-                      </div>
-
-                      <div class="attempt__meta">
-                        <span v-if="keyDisplay(a)">密钥 {{ keyDisplay(a) }}<template v-if="a.key_masked"> · {{ a.key_masked }}</template></span>
-                        <span v-if="attemptTokens(a)">Token {{ attemptTokens(a) }}</span>
-                        <span v-if="a.cost_usd != null">费用 {{ formatUSD(a.cost_usd) }}</span>
-                        <span v-if="a.failure_stage">阶段 {{ a.failure_stage }}</span>
-                      </div>
-
-                      <pre v-if="a.error_message" class="attempt__error">{{ a.error_message }}</pre>
-
-                      <div v-if="hasAttemptPayload(a)" class="attempt__payloads">
-                        <BodySection
-                          title="请求"
-                          :method="full.log.method"
-                          :url="a.upstream_url"
-                          :headers-json="a.upstream_request_headers_json"
-                          :body="a.upstream_request_body"
-                          :body-size="a.upstream_request_body_size"
-                          :body-available-in-file="a.has_log_file"
-                          :show-curl="true"
-                          :filename-prefix="`${full.log.trace_id}_upstream_${a.attempt_num}_request`"
-                          :default-closed="true"
-                        />
-                        <BodySection
-                          title="响应"
-                          :headers-json="a.upstream_response_headers_json"
-                          :body="a.upstream_response_body"
-                          :body-size="a.upstream_response_body_size"
-                          :body-available-in-file="a.has_log_file"
-                          :filename-prefix="`${full.log.trace_id}_upstream_${a.attempt_num}_response`"
-                          :default-closed="true"
-                        />
-                      </div>
-                    </div>
-                  </li>
-                </ol>
-                <n-empty v-else description="没有上游调用记录" />
-              </div>
-            </n-tab-pane>
-          </n-tabs>
+        <!-- 客户端报文 -->
+        <section class="block">
+          <div class="block__head">
+            <h4 class="block__title">客户端报文</h4>
+            <n-button v-if="clientLogAttempt !== null" size="tiny" secondary @click="downloadClientLog">
+              <template #icon><n-icon><DownloadOutline /></n-icon></template>
+              下载完整日志
+            </n-button>
+          </div>
+          <template v-if="full.detail">
+            <BodySection
+              title="请求"
+              :method="full.log.method"
+              :url="full.log.path"
+              :headers-json="full.detail.request_headers_json"
+              :body="full.detail.request_body"
+              :body-size="full.detail.request_body_size"
+              :body-available-in-file="clientLogAttempt !== null || full.attempts.some(a => a.has_log_file)"
+              :show-curl="true"
+              :filename-prefix="`${full.log.trace_id}_client_request`"
+              :default-closed="true"
+            />
+            <BodySection
+              title="响应"
+              :headers-json="full.detail.response_headers_json"
+              :body="full.detail.response_body"
+              :body-size="full.detail.response_body_size"
+              :body-available-in-file="clientLogAttempt !== null"
+              :filename-prefix="`${full.log.trace_id}_client_response`"
+              :default-closed="true"
+            />
+          </template>
+          <n-empty v-else size="small" description="请求仍在处理中，报文稍后可查看" />
         </section>
+
+        <RequestReplayPanel
+          v-if="full.has_request_body"
+          :trace-id="full.log.trace_id"
+          :model="full.log.model"
+          :endpoint-type="full.log.endpoint_type"
+          :default-config-id="full.log.final_model_config_id || undefined"
+        />
       </div>
     </n-drawer-content>
   </n-drawer>
@@ -197,13 +137,19 @@
 
 <script setup lang="ts">
 import { computed, ref, watch, onUnmounted } from 'vue'
-import { NAlert, NButton, NDrawer, NDrawerContent, NEmpty, NIcon, NSpin, NTabPane, NTabs, useMessage } from 'naive-ui'
+import { NAlert, NButton, NDrawer, NDrawerContent, NEmpty, NIcon, NSpin, useMessage } from 'naive-ui'
 import { CopyOutline, DownloadOutline } from '@vicons/ionicons5'
 import { requestLogService, type RequestLogAttempt, type RequestLogFull } from '@/services/requestLogService'
 import BodySection from '@/components/BodySection.vue'
 import TokenUsageDetails from '@/components/TokenUsageDetails.vue'
 import RequestReplayPanel from '@/components/RequestReplayPanel.vue'
+import AttemptTimeline from '@/components/request-logs/AttemptTimeline.vue'
+import RouteTracePanel from '@/components/request-logs/RouteTracePanel.vue'
+import { useEndpointStore } from '@/stores/endpoint'
+import { getErrorMessage } from '@/utils/error'
+import { formatDateTime, formatDuration } from '@/utils/format'
 import { formatUSD } from '@/utils/number'
+import { FAILURE_SCOPE_LABELS, FAILURE_STAGE_LABELS, FAILURE_TYPE_LABELS, REQUEST_STATUS_LABELS, isConverted, labelOf, requestStatus } from '@/utils/requestLog'
 
 const props = defineProps<{
   show: boolean
@@ -215,17 +161,14 @@ const emit = defineEmits<{
 }>()
 
 const message = useMessage()
+const endpointStore = useEndpointStore()
+void endpointStore.fetchEndpoints().catch(() => undefined)
 
 const loading = ref(false)
 const loadError = ref('')
 const full = ref<RequestLogFull | null>(null)
 
 const drawerWidth = computed(() => Math.min(960, window.innerWidth * 0.95))
-
-const lastAttempt = computed(() => {
-  if (!full.value || full.value.attempts.length === 0) return null
-  return full.value.attempts[full.value.attempts.length - 1]
-})
 
 const clientLogAttempt = computed<number | null>(() => {
   if (!full.value) return null
@@ -234,29 +177,17 @@ const clientLogAttempt = computed<number | null>(() => {
   return finalAttempt?.has_log_file ? finalAttempt.attempt_num : null
 })
 
-const hasAnyAttemptPayload = computed(() => {
-  return full.value?.attempts.some((attempt) => hasAttemptPayload(attempt)) ?? false
-})
+const hasAnyLogFile = computed(() => full.value?.attempts.some((attempt) => attempt.has_log_file) ?? false)
 
-const successType = computed<'success' | 'warning' | 'error'>(() => {
-  if (!full.value) return 'warning'
-  if (full.value.log.processing_status === 'pending') return 'warning'
-  if (full.value.log.processing_status === 'interrupted') return 'warning'
-  if (full.value.log.success) return 'success'
-  if (full.value.log.status_code === 499) return 'warning'
-  return 'error'
-})
+const status = computed(() => (full.value ? requestStatus(full.value.log) : 'pending'))
+const successType = computed(() => (status.value === 'success' ? 'success' : status.value === 'failed' ? 'error' : 'warning'))
+const statusText = computed(() => REQUEST_STATUS_LABELS[status.value])
 
-const statusText = computed(() => {
-  if (!full.value) return ''
-  if (full.value.log.processing_status === 'pending') return '处理中'
-  if (full.value.log.processing_status === 'interrupted') return '已中断'
-  if (full.value.log.success) return '成功'
-  if (full.value.log.status_code === 499) return '客户端取消'
-  return '失败'
-})
+function endpointName(type: string | undefined): string {
+  return type ? endpointStore.getEndpointByType(type)?.name || type : ''
+}
 
-const sessionLabels: Record<string, string> = { hit: '命中原路由', new: '新建会话绑定', token_new: '新建访问令牌绑定', fallback: '切换路由', missing: '未识别会话', capacity: '缓存容量已满' }
+const sessionLabels: Record<string, string> = { hit: '命中原路由', new: '新建会话绑定', token_new: '新建访问令牌绑定', fallback: '切换路由', missing: '未识别会话', capacity: '缓存容量已满', unavailable: '无法回到原路由' }
 
 interface OverviewStat { label: string; value: string; sub?: string }
 
@@ -294,6 +225,14 @@ const infoItems = computed<InfoItem[]>(() => {
   const items: Array<InfoItem | null> = [
     present(log.model) ? { label: '模型', value: log.model, mono: true } : null,
     channelName ? { label: '最终渠道', value: channelModel ? `${channelName} · ${channelModel}` : channelName } : null,
+    endpointName(log.endpoint_type)
+      ? {
+          label: '协议',
+          value: isConverted(log)
+            ? `${endpointName(log.endpoint_type)} → ${endpointName(log.upstream_endpoint_type)}（已转换）`
+            : endpointName(log.endpoint_type),
+        }
+      : null,
     { label: '调用方式', value: log.is_stream ? '流式' : '非流式' },
     log.reasoning_effort ? { label: '思考程度', value: log.reasoning_effort } : null,
     log.access_token_name ? { label: '访问令牌', value: log.access_token_name } : null,
@@ -318,18 +257,6 @@ function formatCount(value: number | null | undefined): string {
   return value == null ? '?' : value.toLocaleString('en-US')
 }
 
-function attemptTokens(a: RequestLogAttempt): string {
-  const input = a.usage?.input_tokens
-  const output = a.usage?.output_tokens
-  if (input == null && output == null) return ''
-  return `${formatCount(input)} / ${formatCount(output)}`
-}
-
-function attemptStatus(a: RequestLogAttempt): string {
-  if (a.upstream_status_code) return String(a.upstream_status_code)
-  return a.success ? '成功' : '失败'
-}
-
 function copyTrace() {
   if (!full.value) return
   navigator.clipboard.writeText(full.value.log.trace_id).then(
@@ -340,21 +267,6 @@ function copyTrace() {
 
 function handleShowUpdate(value: boolean) {
   emit('update:show', value)
-}
-
-function keyDisplay(a: RequestLogAttempt): string {
-  if (a.key_name) return a.key_name
-  if (a.key_id) return `#${a.key_id}`
-  return ''
-}
-
-function hasAttemptPayload(a: RequestLogAttempt): boolean {
-  return Boolean(
-    a.upstream_request_headers_json ||
-    a.upstream_request_body ||
-    a.upstream_response_headers_json ||
-    a.upstream_response_body,
-  )
 }
 
 async function downloadAttempt(a: RequestLogAttempt) {
@@ -375,19 +287,6 @@ async function downloadClientLog() {
   }
 }
 
-function formatTime(s: string): string {
-  if (!s) return ''
-  const d = new Date(s)
-  if (isNaN(d.getTime())) return s
-  const p = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
-}
-
-function formatDuration(ms: number): string {
-  if (ms < 1000) return `${ms} ms`
-  return `${(ms / 1000).toFixed(2)} s`
-}
-
 let loadSequence = 0
 let refreshTimer: ReturnType<typeof setTimeout> | undefined
 function stopRefresh() { if (refreshTimer) clearTimeout(refreshTimer); refreshTimer = undefined }
@@ -402,7 +301,7 @@ async function loadDetail(traceID: string, silent = false) {
     loadError.value = ''
   } catch (err) {
     if (sequence !== loadSequence) return
-    if (!silent) { loadError.value = err instanceof Error ? err.message : '加载请求详情失败'; message.error(loadError.value) }
+    if (!silent) { loadError.value = getErrorMessage(err, '加载请求详情失败') }
   } finally {
     if (sequence === loadSequence) {
       loading.value = false
@@ -551,12 +450,6 @@ onUnmounted(() => { stopRefresh(); ++loadSequence })
   font-weight: 650;
 }
 
-.status-pill--small {
-  height: 20px;
-  padding: 0 8px;
-  font-size: 11px;
-}
-
 .status-pill--success {
   background: var(--hydra-text);
   color: #fff;
@@ -622,8 +515,25 @@ onUnmounted(() => { stopRefresh(); ++loadSequence })
   background: #fff;
 }
 
-.block--flush {
-  padding: 12px;
+.block__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.block__head .block__title {
+  margin: 0;
+}
+
+.block__hint {
+  font-size: 12px;
+  color: var(--hydra-text-tertiary);
+}
+
+.timeline--after-failure {
+  margin-top: 12px;
 }
 
 .block__title {
@@ -666,173 +576,12 @@ onUnmounted(() => { stopRefresh(); ++loadSequence })
   font-size: 12px !important;
 }
 
-/* 报文页签 */
-.log-tabs :deep(.n-tabs-rail) {
-  max-width: 320px;
-}
-
-.tab-body {
-  padding-top: 12px;
-}
-
-.tab-toolbar {
-  display: flex;
-  justify-content: flex-end;
-  margin-bottom: 10px;
-}
-
-.tab-hint {
-  margin: 0 0 12px;
-  font-size: 12px;
-  color: var(--hydra-text-tertiary);
-}
-
-/* 上游调用时间线 */
-.timeline {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-
-.timeline__item {
-  position: relative;
-  padding-left: 38px;
-}
-
-.timeline__item + .timeline__item {
-  margin-top: 12px;
-}
-
-/* 竖线连接相邻的调用 */
-.timeline__item:not(:last-child)::before {
-  content: "";
-  position: absolute;
-  left: 12px;
-  top: 28px;
-  bottom: -12px;
-  width: 1px;
-  background: var(--hydra-border);
-}
-
-.timeline__dot {
-  position: absolute;
-  left: 0;
-  top: 10px;
-  width: 25px;
-  height: 25px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border: 1px solid var(--hydra-border-strong);
-  border-radius: 50%;
-  background: #fff;
-  font-size: 11px;
-  font-weight: 700;
-}
-
-.timeline__item--final .timeline__dot {
-  border-color: var(--hydra-text);
-  background: var(--hydra-text);
-  color: #fff;
-}
-
-.timeline__item--failed .timeline__dot {
-  border-color: #e7b4ae;
-  color: #b42318;
-}
-
-.attempt {
-  padding: 12px 14px;
-  border: 1px solid var(--hydra-border);
-  border-radius: var(--hydra-radius-md);
-  background: #fff;
-}
-
-.timeline__item--final .attempt {
-  border-color: var(--hydra-border-strong);
-}
-
-.attempt__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.attempt__title {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  min-width: 0;
-  flex-wrap: wrap;
-}
-
-.attempt__channel {
-  font-size: 13px;
-  font-weight: 650;
-}
-
-.attempt__route {
-  font-family: "JetBrains Mono", "SFMono-Regular", Menlo, monospace;
-  font-size: 12px;
-  color: var(--hydra-text-tertiary);
-}
-
-.attempt__badges {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: 0 0 auto;
-}
-
-.attempt__duration {
-  font-size: 12px;
-  color: var(--hydra-text-tertiary);
-  font-variant-numeric: tabular-nums;
-}
-
-.final-badge {
-  padding: 1px 8px;
-  border: 1px solid var(--hydra-text);
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 600;
-}
-
-.attempt__meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 16px;
-  margin-top: 8px;
-  font-size: 12px;
-  color: var(--hydra-text-tertiary);
-}
-
-.attempt__error {
-  margin: 10px 0 0;
-  padding: 8px 10px;
-  border-radius: var(--hydra-radius-sm);
-  background: #fffafa;
-  border: 1px solid #f3d2ce;
-  color: #7a271a;
-  font-family: "JetBrains Mono", "SFMono-Regular", Menlo, monospace;
-  font-size: 12px;
-  line-height: 1.55;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.attempt__payloads {
-  margin-top: 10px;
-}
-
 @media (max-width: 680px) {
   .info-grid {
     grid-template-columns: 1fr;
   }
 
-  .overview__top,
-  .attempt__head {
+  .overview__top {
     flex-wrap: wrap;
   }
 

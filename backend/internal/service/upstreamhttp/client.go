@@ -1,7 +1,10 @@
 package upstreamhttp
 
 import (
+	"context"
 	"crypto/tls"
+	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -25,8 +28,7 @@ type HTTPClient struct {
 
 // HTTPClientConfig HTTP 客户端配置
 type HTTPClientConfig struct {
-	RequestTimeout        time.Duration // 请求总超时时间
-	ResponseHeaderTimeout time.Duration // 上游响应头超时时间
+	ResponseHeaderTimeout time.Duration // 流式请求等待上游响应头的上限；非流式放宽到 minNonStreamHeaderTimeout
 	UpstreamProxyURL      string        // 上游网络代理地址（http/https/socks5）
 	DialTimeout           time.Duration // 连接超时时间
 	KeepAlive             time.Duration // Keep-Alive 时长
@@ -42,16 +44,14 @@ type HTTPClientConfig struct {
 // DefaultHTTPClientConfig 默认 HTTP 客户端配置
 func DefaultHTTPClientConfig() *HTTPClientConfig {
 	return &HTTPClientConfig{
-		// 流式请求可持续较长时间；默认不设置 http.Client 的总时长截止。
-		// 连接与 TLS 阶段仍分别受 DialTimeout / TLSHandshakeTimeout 保护。
-		RequestTimeout:        0,
 		ResponseHeaderTimeout: 60 * time.Second,
 		UpstreamProxyURL:      "",
 		DialTimeout:           10 * time.Second,
 		KeepAlive:             30 * time.Second,
-		MaxIdleConns:          100,
-		MaxIdleConnsPerHost:   10,
-		MaxConnsPerHost:       100,
+		MaxIdleConns:          512,
+		MaxIdleConnsPerHost:   64,
+		// 流式请求长期占用连接，限制单主机连接数会让超出部分无提示排队
+		MaxConnsPerHost:       0,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,
@@ -77,7 +77,7 @@ func newStdHTTPClient(config HTTPClientConfig, logger *slog.Logger, proxyURL str
 	config.UpstreamProxyURL = strings.TrimSpace(proxyURL)
 	return &http.Client{
 		Transport: buildTransport(config, logger),
-		Timeout:   config.RequestTimeout,
+		// 不设置总时长：流式请求可持续很久，总预算由调用方的 context 控制
 		// 渠道鉴权头不能随上游重定向发往其他地址。
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
 	}
@@ -93,7 +93,7 @@ func buildTransport(config HTTPClientConfig, logger *slog.Logger) *http.Transpor
 		MaxIdleConnsPerHost:   config.MaxIdleConnsPerHost,
 		MaxConnsPerHost:       config.MaxConnsPerHost,
 		IdleConnTimeout:       config.IdleConnTimeout,
-		ResponseHeaderTimeout: config.ResponseHeaderTimeout,
+		ResponseHeaderTimeout: transportHeaderTimeout(config.ResponseHeaderTimeout),
 		TLSHandshakeTimeout:   config.TLSHandshakeTimeout,
 		ExpectContinueTimeout: config.ExpectContinueTimeout,
 		TLSClientConfig: &tls.Config{
@@ -105,6 +105,58 @@ func buildTransport(config HTTPClientConfig, logger *slog.Logger) *http.Transpor
 		transport.Proxy = proxyFunc
 	}
 	return transport
+}
+
+// minNonStreamHeaderTimeout 非流式请求在生成完整结果后才返回响应头，长思考或图片生成常超过一分钟
+const minNonStreamHeaderTimeout = 10 * time.Minute
+
+// ErrResponseHeaderTimeout 流式请求等待上游响应头超时
+var ErrResponseHeaderTimeout = errors.New("等待上游响应头超时")
+
+func transportHeaderTimeout(configured time.Duration) time.Duration {
+	if configured <= 0 {
+		return 0
+	}
+	return max(configured, minNonStreamHeaderTimeout)
+}
+
+// DoStreamWithProxy 发送流式请求：按配置的响应头超时尽快放弃无响应的上游，以便换渠道重试。
+func (hc *HTTPClient) DoStreamWithProxy(req *http.Request, traceID string, useSystemProxy bool) (*http.Response, error) {
+	hc.configMu.RLock()
+	timeout := hc.config.ResponseHeaderTimeout
+	hc.configMu.RUnlock()
+	if timeout <= 0 {
+		return hc.DoWithProxy(req, traceID, useSystemProxy)
+	}
+	ctx, cancel := context.WithCancelCause(req.Context())
+	timer := time.AfterFunc(timeout, func() { cancel(ErrResponseHeaderTimeout) })
+	resp, err := hc.DoWithProxy(req.WithContext(ctx), traceID, useSystemProxy)
+	timedOut := !timer.Stop()
+	if timedOut && err == nil {
+		// 响应头恰好在超时瞬间到达，上下文已取消，响应体不可再读
+		_ = resp.Body.Close()
+		return nil, ErrResponseHeaderTimeout
+	}
+	if err != nil {
+		cancel(nil)
+		if timedOut {
+			return nil, ErrResponseHeaderTimeout
+		}
+		return nil, err
+	}
+	resp.Body = &cancelOnClose{ReadCloser: resp.Body, cancel: func() { cancel(nil) }}
+	return resp, nil
+}
+
+type cancelOnClose struct {
+	io.ReadCloser
+	cancel func()
+}
+
+func (b *cancelOnClose) Close() error {
+	err := b.ReadCloser.Close()
+	b.cancel()
+	return err
 }
 
 func buildProxyFunc(proxyURL string, logger *slog.Logger) func(*http.Request) (*url.URL, error) {
@@ -154,7 +206,6 @@ func (hc *HTTPClient) DoWithProxy(req *http.Request, traceID string, useSystemPr
 	// 记录当前配置快照
 	hc.configMu.RLock()
 	client := hc.directClient
-	currentTimeout := hc.config.RequestTimeout
 	currentProxyURL := hc.config.UpstreamProxyURL
 	if useSystemProxy {
 		client = hc.proxyClient
@@ -178,7 +229,6 @@ func (hc *HTTPClient) DoWithProxy(req *http.Request, traceID string, useSystemPr
 		slog.String("method", req.Method),
 		slog.String("url", logURL),
 		slog.Bool("use_system_proxy", useSystemProxy),
-		slog.Duration("request_timeout", currentTimeout),
 		slog.String("network_proxy_url", logProxyURL),
 	)
 
@@ -195,7 +245,6 @@ func (hc *HTTPClient) DoWithProxy(req *http.Request, traceID string, useSystemPr
 			slog.String("url", logURL),
 			slog.Duration("duration", duration),
 			slog.Bool("use_system_proxy", useSystemProxy),
-			slog.Duration("request_timeout", currentTimeout),
 			slog.String("network_proxy_url", logProxyURL),
 			slog.String("error", err.Error()),
 		)
@@ -231,79 +280,6 @@ func (hc *HTTPClient) Close() {
 	}
 }
 
-// UpdateRequestTimeout 动态更新请求超时时间
-func (hc *HTTPClient) UpdateRequestTimeout(timeout time.Duration) {
-	hc.configMu.Lock()
-	oldTimeout := hc.config.RequestTimeout
-	oldDirectClient := hc.directClient
-	oldProxyClient := hc.proxyClient
-	hc.config.RequestTimeout = timeout
-	hc.directClient = newStdHTTPClient(*hc.config, hc.logger, "")
-	hc.proxyClient = newStdHTTPClient(*hc.config, hc.logger, hc.config.UpstreamProxyURL)
-	hc.configMu.Unlock()
-
-	if oldDirectClient != nil {
-		oldDirectClient.CloseIdleConnections()
-	}
-	if oldProxyClient != nil && oldProxyClient != oldDirectClient {
-		oldProxyClient.CloseIdleConnections()
-	}
-
-	hc.logger.Info("HTTP客户端超时时间已更新",
-		slog.Duration("old_timeout", oldTimeout),
-		slog.Duration("new_timeout", timeout),
-	)
-}
-
-// UpdateResponseHeaderTimeout 动态更新上游响应头等待上限。
-// 它只约束上游开始响应，不限制已经持续输出数据的流式响应。
-func (hc *HTTPClient) UpdateResponseHeaderTimeout(timeout time.Duration) {
-	hc.configMu.Lock()
-	oldTimeout := hc.config.ResponseHeaderTimeout
-	oldDirectClient := hc.directClient
-	oldProxyClient := hc.proxyClient
-	hc.config.ResponseHeaderTimeout = timeout
-	hc.directClient = newStdHTTPClient(*hc.config, hc.logger, "")
-	hc.proxyClient = newStdHTTPClient(*hc.config, hc.logger, hc.config.UpstreamProxyURL)
-	hc.configMu.Unlock()
-
-	if oldDirectClient != nil {
-		oldDirectClient.CloseIdleConnections()
-	}
-	if oldProxyClient != nil && oldProxyClient != oldDirectClient {
-		oldProxyClient.CloseIdleConnections()
-	}
-
-	hc.logger.Info("HTTP客户端响应头超时时间已更新",
-		slog.Duration("old_timeout", oldTimeout),
-		slog.Duration("new_timeout", timeout),
-	)
-}
-
-// UpdateUpstreamProxyURL 动态更新上游网络代理地址
-func (hc *HTTPClient) UpdateUpstreamProxyURL(proxyURL string) {
-	hc.configMu.Lock()
-	oldProxyURL := hc.config.UpstreamProxyURL
-	oldDirectClient := hc.directClient
-	oldProxyClient := hc.proxyClient
-	hc.config.UpstreamProxyURL = strings.TrimSpace(proxyURL)
-	hc.directClient = newStdHTTPClient(*hc.config, hc.logger, "")
-	hc.proxyClient = newStdHTTPClient(*hc.config, hc.logger, hc.config.UpstreamProxyURL)
-	hc.configMu.Unlock()
-
-	if oldDirectClient != nil {
-		oldDirectClient.CloseIdleConnections()
-	}
-	if oldProxyClient != nil && oldProxyClient != oldDirectClient {
-		oldProxyClient.CloseIdleConnections()
-	}
-
-	hc.logger.Info("HTTP客户端网络代理已更新",
-		slog.String("old_proxy_url", loggerutil.SafeURLForLog(oldProxyURL)),
-		slog.String("new_proxy_url", loggerutil.SafeURLForLog(proxyURL)),
-	)
-}
-
 // ApplyUserAgent 统一设置请求 User-Agent。
 func ApplyUserAgent(req *http.Request, userAgent string) {
 	normalized := strings.TrimSpace(userAgent)
@@ -320,15 +296,15 @@ func ApplyJSONHeaders(req *http.Request, userAgent string) {
 }
 
 // UpdateProxyConfig 一次替换完整配置，避免单批配置重复创建连接池。
-func (hc *HTTPClient) UpdateProxyConfig(timeout, headerTimeout time.Duration, proxyURL string) {
+func (hc *HTTPClient) UpdateProxyConfig(headerTimeout time.Duration, proxyURL string) {
 	hc.configMu.Lock()
 	proxyURL = strings.TrimSpace(proxyURL)
-	if hc.config.RequestTimeout == timeout && hc.config.ResponseHeaderTimeout == headerTimeout && hc.config.UpstreamProxyURL == proxyURL {
+	if hc.config.ResponseHeaderTimeout == headerTimeout && hc.config.UpstreamProxyURL == proxyURL {
 		hc.configMu.Unlock()
 		return
 	}
 	oldDirect, oldProxy := hc.directClient, hc.proxyClient
-	hc.config.RequestTimeout, hc.config.ResponseHeaderTimeout, hc.config.UpstreamProxyURL = timeout, headerTimeout, proxyURL
+	hc.config.ResponseHeaderTimeout, hc.config.UpstreamProxyURL = headerTimeout, proxyURL
 	hc.directClient = newStdHTTPClient(*hc.config, hc.logger, "")
 	hc.proxyClient = newStdHTTPClient(*hc.config, hc.logger, proxyURL)
 	hc.configMu.Unlock()

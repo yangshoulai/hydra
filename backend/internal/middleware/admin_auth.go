@@ -40,7 +40,7 @@ func (m *AdminAuthMiddleware) Handle() gin.HandlerFunc {
 		token := parts[1]
 		claims, err := m.jwtService.ValidateToken(token)
 		if err != nil {
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid or expired token"})
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "登录已失效，请重新登录"})
 			c.Abort()
 			return
 		}

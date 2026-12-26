@@ -646,63 +646,16 @@ func (m *CircuitManager) RemoveModelConfigBreaker(modelConfigID uint) {
 	}
 }
 
-// RemoveChannelBreakersAndKeys 移除渠道相关的熔断器（密钥 + 模型配置）
-func (m *CircuitManager) RemoveChannelBreakersAndKeys(channelID uint) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	// 查询该渠道下的所有密钥
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-
-	keys, err := m.channelKeyRepo.FindByChannelID(ctx, channelID)
-	if err != nil {
-		m.logger.Error("查询渠道密钥失败",
-			slog.Uint64("channel_id", uint64(channelID)),
-			slog.String("error", err.Error()),
-		)
+// RemoveChannelBreakers 移除渠道相关的熔断器。传入修改前加载的渠道（含密钥与模型配置），删除渠道后同样有效。
+func (m *CircuitManager) RemoveChannelBreakers(channel *models.Channel) {
+	if channel == nil {
 		return
 	}
-
-	// 移除该渠道下所有密钥的熔断器
-	removedCount := 0
-	for _, key := range keys {
-		if _, exists := m.keyBreakers[key.ID]; exists {
-			delete(m.keyBreakers, key.ID)
-			removedCount++
-		}
+	for _, key := range channel.ChannelKeys {
+		m.RemoveKeyBreaker(key.ID)
 	}
-
-	if removedCount > 0 {
-		m.logger.Info("移除渠道下密钥熔断器",
-			slog.Uint64("channel_id", uint64(channelID)),
-			slog.Int("count", removedCount),
-		)
-	}
-
-	// 移除该渠道下所有模型配置熔断器
-	configs, err := m.modelConfigRepo.FindByChannelID(ctx, channelID)
-	if err != nil {
-		m.logger.Error("查询渠道模型配置失败",
-			slog.Uint64("channel_id", uint64(channelID)),
-			slog.String("error", err.Error()),
-		)
-		return
-	}
-
-	removedModelConfigCount := 0
-	for _, cfg := range configs {
-		if _, exists := m.modelConfigBreakers[cfg.ID]; exists {
-			delete(m.modelConfigBreakers, cfg.ID)
-			removedModelConfigCount++
-		}
-	}
-
-	if removedModelConfigCount > 0 {
-		m.logger.Info("移除渠道下模型配置熔断器",
-			slog.Uint64("channel_id", uint64(channelID)),
-			slog.Int("count", removedModelConfigCount),
-		)
+	for _, config := range channel.ModelConfigs {
+		m.RemoveModelConfigBreaker(config.ID)
 	}
 }
 

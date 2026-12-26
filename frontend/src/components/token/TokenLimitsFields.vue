@@ -1,6 +1,6 @@
 <template>
   <div class="token-limits">
-    <n-grid :cols="2" :x-gap="12" responsive="screen">
+    <n-grid :cols="2" :x-gap="12" :y-gap="18" responsive="screen" item-responsive>
       <n-grid-item span="2 m:1">
         <n-form-item label="费用预算（美元）" label-placement="top">
           <n-input-number

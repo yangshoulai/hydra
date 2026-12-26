@@ -7,6 +7,7 @@ import (
 
 	"github.com/yangshoulai/hydra/internal/models"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // ChannelKeyRepository 渠道密钥仓储
@@ -17,6 +18,18 @@ type ChannelKeyRepository struct {
 // NewChannelKeyRepository 创建渠道密钥仓储
 func NewChannelKeyRepository(db *gorm.DB) *ChannelKeyRepository {
 	return &ChannelKeyRepository{db: db}
+}
+
+// CreateBatch 在一个事务内创建多个渠道密钥
+func (r *ChannelKeyRepository) CreateBatch(ctx context.Context, keys []models.ChannelKey) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	err := r.db.WithContext(ctx).Create(&keys).Error
+	if err == nil {
+		touchRouteDataVersion()
+	}
+	return err
 }
 
 // Create 创建渠道密钥
@@ -61,14 +74,9 @@ func (r *ChannelKeyRepository) FindActiveByChannelID(ctx context.Context, channe
 	return channelKeys, err
 }
 
-// FindNonDeadByChannelID 兼容旧方法名，等价于 FindActiveByChannelID
-func (r *ChannelKeyRepository) FindNonDeadByChannelID(ctx context.Context, channelID uint) ([]*models.ChannelKey, error) {
-	return r.FindActiveByChannelID(ctx, channelID)
-}
-
-// Update 更新渠道密钥
+// Update 更新渠道密钥；用量由请求并发累加，不在此覆盖
 func (r *ChannelKeyRepository) Update(ctx context.Context, channelKey *models.ChannelKey) error {
-	err := r.db.WithContext(ctx).Save(channelKey).Error
+	err := r.db.WithContext(ctx).Omit(clause.Associations, "prompt_tokens", "completion_tokens").Save(channelKey).Error
 	if err == nil {
 		touchRouteDataVersion()
 	}

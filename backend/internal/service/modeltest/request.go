@@ -13,7 +13,6 @@ import (
 	"strings"
 
 	"github.com/yangshoulai/hydra/internal/endpoint"
-	"github.com/yangshoulai/hydra/internal/models"
 )
 
 // 请求构造：在端点默认测试请求的基础上写入提示词、图像参数、流式开关与客户端请求头。
@@ -412,31 +411,4 @@ func isProtectedModelTestClientHeader(name string) bool {
 	default:
 		return false
 	}
-}
-
-func filterKeysByGroups(keys []*models.ChannelKey, keyGroups []string) []*models.ChannelKey {
-	groupSet := make(map[string]struct{})
-	for _, group := range keyGroups {
-		group = strings.TrimSpace(group)
-		if group == "" {
-			continue
-		}
-		groupSet[group] = struct{}{}
-	}
-
-	if len(groupSet) == 0 {
-		groupSet["Default"] = struct{}{}
-	}
-
-	filtered := make([]*models.ChannelKey, 0, len(keys))
-	for _, key := range keys {
-		group := strings.TrimSpace(key.ChannelKeyGroup)
-		if group == "" {
-			group = "Default"
-		}
-		if _, ok := groupSet[group]; ok {
-			filtered = append(filtered, key)
-		}
-	}
-	return filtered
 }

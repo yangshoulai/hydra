@@ -57,13 +57,22 @@ export interface CreateTokenRequest extends Partial<TokenLimits> {
   allowed_models?: string[]
 }
 
+/** 未提交的字段保持不变 */
+export interface UpdateTokenRequest {
+  name?: string
+  status?: 'active' | 'disabled'
+  /** 空字符串表示永不过期 */
+  expires_at?: string
+  allowed_models?: string[]
+  limits?: TokenLimits
+}
+
 export interface CreateTokenResponse {
   id: number
   name: string
   token_preview: string
   access_token: string
   created_at: string
-  message: string
 }
 
 export interface TokenListParams {
@@ -98,19 +107,8 @@ class TokensService {
     await apiClient.delete(`/admin/api/tokens/${id}`)
   }
 
-  async toggleTokenStatus(id: number): Promise<void> {
-    await apiClient.patch(`/admin/api/tokens/${id}/toggle`)
-  }
-
-  async updateTokenModels(id: number, allowedModels: string[]): Promise<void> {
-    await apiClient.patch(`/admin/api/tokens/${id}/models`, {
-      allowed_models: allowedModels,
-    })
-  }
-
-  async updateTokenLimits(id: number, limits: TokenLimits): Promise<TokenLimits> {
-    const response = await apiClient.patch<{ data: TokenLimits }>(`/admin/api/tokens/${id}/limits`, limits)
-    return response.data.data
+  async update(id: number, request: UpdateTokenRequest): Promise<void> {
+    await apiClient.patch(`/admin/api/tokens/${id}`, request)
   }
 
   async getUsage(id: number, days = 7): Promise<TokenUsageReport> {

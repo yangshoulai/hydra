@@ -57,7 +57,7 @@ func RunMigrations(db *gorm.DB) error {
 		return fmt.Errorf("初始化默认管理员失败: %w", err)
 	}
 
-	return markUsageUpgrade(db)
+	return applyDataMigrations(db)
 }
 
 func backfillChannelModelConfigEndpointTypes(db *gorm.DB) error {
@@ -161,7 +161,7 @@ func seedDefaultAdmin(db *gorm.DB) error {
 		return nil
 	}
 
-	hash, err := bcrypt.GenerateFromPassword([]byte("123456"), bcrypt.DefaultCost)
+	hash, err := bcrypt.GenerateFromPassword([]byte(models.DefaultAdminPassword), bcrypt.DefaultCost)
 	if err != nil {
 		return err
 	}

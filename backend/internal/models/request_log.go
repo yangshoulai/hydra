@@ -22,14 +22,16 @@ type RequestLog struct {
 	Method           string    `gorm:"type:varchar(10)" json:"method"`
 	Path             string    `gorm:"type:varchar(500)" json:"path"`
 	EndpointType     string    `gorm:"type:varchar(50);index" json:"endpoint_type"`
-	Model            string    `gorm:"type:varchar(100);index;index:idx_logs_model_time,priority:1" json:"model"`
-	IsStream         bool      `json:"is_stream"`
-	StatusCode       int       `gorm:"index" json:"status_code"`
-	Success          bool      `gorm:"index" json:"success"`
-	FirstContentMS   *int64    `json:"first_content_ms"`
-	DurationMS       int64     `json:"duration_ms"`
-	RouteAttempts    int       `json:"route_attempts"`
-	RetryCount       int       `json:"retry_count"`
+	// UpstreamEndpointType 最终上游协议；与 EndpointType 不同表示经过协议转换
+	UpstreamEndpointType string `gorm:"type:varchar(50)" json:"upstream_endpoint_type"`
+	Model                string `gorm:"type:varchar(100);index;index:idx_logs_model_time,priority:1" json:"model"`
+	IsStream             bool   `json:"is_stream"`
+	StatusCode           int    `gorm:"index" json:"status_code"`
+	Success              bool   `gorm:"index" json:"success"`
+	FirstContentMS       *int64 `json:"first_content_ms"`
+	DurationMS           int64  `json:"duration_ms"`
+	RouteAttempts        int    `json:"route_attempts"`
+	RetryCount           int    `json:"retry_count"`
 
 	FinalChannelID     uint   `gorm:"index;index:idx_logs_channel_time,priority:1" json:"final_channel_id"`
 	FinalChannelName   string `gorm:"type:varchar(100)" json:"final_channel_name"`
@@ -47,6 +49,9 @@ type RequestLog struct {
 	FailureScope string `gorm:"type:varchar(30)" json:"failure_scope"`
 	FailureStage string `gorm:"type:varchar(50)" json:"failure_stage"`
 	ErrorMessage string `gorm:"type:varchar(500)" json:"error_message"`
+
+	// RouteFailure 没有可用路由时各候选的状态，用于解释为何无法（继续）路由
+	RouteFailure *RouteTrace `gorm:"serializer:json;type:text" json:"route_failure"`
 }
 
 // TableName 指定表名
@@ -90,7 +95,7 @@ type RequestLogAttempt struct {
 	TraceID    string      `gorm:"type:varchar(64);not null;uniqueIndex:idx_trace_attempt,priority:1" json:"trace_id"`
 	AttemptNum int         `gorm:"uniqueIndex:idx_trace_attempt,priority:2" json:"attempt_num"`
 
-	ChannelID     uint   `json:"channel_id"`
+	ChannelID     uint   `gorm:"index" json:"channel_id"`
 	ChannelName   string `gorm:"type:varchar(100)" json:"channel_name"`
 	ModelConfigID uint   `json:"model_config_id"`
 	Model         string `gorm:"type:varchar(100)" json:"model"`
@@ -98,6 +103,11 @@ type RequestLogAttempt struct {
 	KeyID         uint   `json:"key_id"`
 	KeyName       string `gorm:"type:varchar(200)" json:"key_name"`
 	KeyMasked     string `gorm:"type:varchar(64)" json:"key_masked"`
+
+	// UpstreamEndpointType 本次调用使用的上游协议
+	UpstreamEndpointType string `gorm:"type:varchar(50)" json:"upstream_endpoint_type"`
+	// Route 选路依据与候选状态
+	Route *RouteTrace `gorm:"serializer:json;type:text" json:"route"`
 
 	UpstreamURL        string `gorm:"type:varchar(1000)" json:"upstream_url"`
 	DurationMS         int64  `json:"duration_ms"`

@@ -53,7 +53,8 @@ type RequestLogListQuery struct {
 	ChannelID       uint   `form:"channel_id" binding:"omitempty"`
 	AccessTokenID   uint   `form:"access_token_id" binding:"omitempty"`
 	EndpointType    string `form:"endpoint_type" binding:"omitempty,max=50"`
-	Status          string `form:"status" binding:"omitempty,oneof=success failed pending"`
+	Status          string `form:"status" binding:"omitempty,oneof=success failed pending cancelled interrupted"`
+	Converted       *bool  `form:"converted"`
 	HasRetry        string `form:"has_retry" binding:"omitempty,oneof=true false"`
 	TraceID         string `form:"trace_id" binding:"omitempty,max=64"`
 	ClientIP        string `form:"client_ip" binding:"omitempty,max=64"`
@@ -253,6 +254,7 @@ func (query RequestLogListQuery) toFilter() *repository.RequestLogFilter {
 		AccessTokenID: query.AccessTokenID,
 		EndpointType:  query.EndpointType,
 		Status:        query.Status,
+		Converted:     query.Converted,
 		TraceID:       query.TraceID,
 		ClientIP:      query.ClientIP,
 		SortBy:        query.SortBy,
@@ -296,7 +298,7 @@ func (h *RequestLogHandler) ExportRequestLogs(c *gin.Context) {
 	// UTF-8 BOM：Excel 直接打开时正确识别中文
 	_, _ = c.Writer.Write([]byte{0xEF, 0xBB, 0xBF})
 	w := csv.NewWriter(c.Writer)
-	_ = w.Write([]string{"time", "trace_id", "status", "status_code", "model", "endpoint_type", "stream", "channel", "channel_model",
+	_ = w.Write([]string{"time", "trace_id", "status", "status_code", "model", "endpoint_type", "upstream_endpoint_type", "stream", "channel", "channel_model",
 		"token", "client_ip", "duration_ms", "first_content_ms", "attempts", "retries", "prompt_tokens", "completion_tokens", "cost_usd",
 		"failure_type", "failure_scope", "failure_stage", "error"})
 	written := 0
@@ -314,7 +316,7 @@ func (h *RequestLogHandler) ExportRequestLogs(c *gin.Context) {
 			}
 			_ = w.Write([]string{
 				item.CreatedAt.Local().Format("2006-01-02 15:04:05"), item.TraceID, status, itoaOrEmpty(int64(item.StatusCode)),
-				item.Model, item.EndpointType, strconv.FormatBool(item.IsStream), item.FinalChannelName, item.FinalChannelModel,
+				item.Model, item.EndpointType, item.UpstreamEndpointType, strconv.FormatBool(item.IsStream), item.FinalChannelName, item.FinalChannelModel,
 				item.AccessTokenName, item.ClientIP, strconv.FormatInt(item.DurationMS, 10), ptrIntOrEmpty(item.FirstContentMS),
 				strconv.Itoa(item.RouteAttempts), strconv.Itoa(item.RetryCount), itoaOrEmpty(item.PromptTokens), itoaOrEmpty(item.CompletionTokens),
 				ptrFloatOrEmpty(item.CostUSD), csvBlank(item.FailureType), csvBlank(item.FailureScope), csvBlank(item.FailureStage), csvBlank(item.ErrorMessage),

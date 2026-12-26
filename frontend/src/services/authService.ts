@@ -30,9 +30,10 @@ export const authApi = {
     },
 
     /**
-     * 修改密码
+     * 修改密码；其它登录会话失效，返回当前会话的新令牌
      */
-    async changePassword(data: { old_password: string; new_password: string }): Promise<void> {
-        await apiClient.post('/admin/api/auth/change-password', data)
+    async changePassword(data: { old_password: string; new_password: string }): Promise<RefreshTokenResponse> {
+        const response = await apiClient.post<RefreshTokenResponse>('/admin/api/auth/change-password', data)
+        return response.data
     }
 }

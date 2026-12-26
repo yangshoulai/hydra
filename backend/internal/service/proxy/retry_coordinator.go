@@ -101,6 +101,9 @@ type AttemptRecord struct {
 	UpstreamResponseBody     []byte
 	UpstreamResponseBodySize int64
 
+	UpstreamEndpointType string             // 上游实际协议，与客户端协议不同表示发生了转换
+	Route                *models.RouteTrace // 选路依据
+
 	Success      bool
 	FailureType  FailureType
 	FailureScope FailureScope
@@ -153,8 +156,12 @@ type ProxyContext struct {
 	LastFailureScope FailureScope
 	LastFailureStage string
 	LastRoute        *ProxyRouteSnapshot
-	StartTime        time.Time // 整体请求开始时间
-	AttemptStartTime time.Time // 当前尝试开始时间
+	RouteFailure     *models.RouteTrace // 最后一次选路失败时的候选状态
+	UpstreamFailure  *upstreamFailure   // 当前尝试的上游 HTTP 错误，新的尝试开始时清空
+	StreamIsSSE      bool               // 已提交的流是否为 SSE，决定中断时能否追加错误事件
+	StreamMidEvent   bool               // 已写出的 SSE 停在事件中间
+	StartTime        time.Time          // 整体请求开始时间
+	AttemptStartTime time.Time          // 当前尝试开始时间
 	TotalTimeout     time.Duration
 	BudgetDeadline   time.Time
 }
@@ -188,6 +195,13 @@ func (p *ProxyContext) CurrentAttempt() *AttemptRecord {
 		return nil
 	}
 	return p.Attempts[len(p.Attempts)-1]
+}
+
+func (p *ProxyContext) setRouteFailure(err error) {
+	p.LastError = err
+	p.LastFailureType = FailureTypeNone
+	p.LastFailureScope = FailureScopeNone
+	p.LastFailureStage = stageRoute
 }
 
 // ShouldRetry 判断是否应该继续重试。
@@ -301,11 +315,8 @@ func (rc *RetryCoordinator) WaitBeforeRetry(ctx context.Context, proxyCtx *Proxy
 
 // calculateDelay 计算延迟时间(指数退避)
 func (rc *RetryCoordinator) calculateDelay(attemptCount int) time.Duration {
-	// 指数退避: delay * (2 ^ attemptCount)
-	multiplier := 1 << uint(attemptCount) // 2^attemptCount
-	if multiplier > 8 {
-		multiplier = 8 // 最多延迟 8 倍
-	}
+	// 首次重试只等待基础延迟，之后翻倍，最多 8 倍
+	multiplier := 1 << uint(min(max(attemptCount-1, 0), 3))
 	return rc.retryDelay * time.Duration(multiplier)
 }
 

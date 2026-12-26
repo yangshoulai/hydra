@@ -60,7 +60,6 @@ export interface ChannelKey {
   channel_key_value: string
   channel_key_preview?: string  // 脱敏的 key（前6位+**********+后4位）
   status: 'active' | 'inactive'
-  channel_key_group: string
   remark: string
   balance?: number | null
   balance_currency?: string
@@ -80,7 +79,6 @@ export interface ChannelModelConfig {
   priority?: number
   status: 'active' | 'inactive'
   endpoint_types?: string[]
-  key_groups?: string[]
   /** 协议转换：客户端端点类型 → 上游实际协议 */
   protocol_map?: Record<string, string>
   test_prompt?: string
@@ -109,6 +107,8 @@ export interface CreateChannelRequest {
   weight?: number
   status?: 'active' | 'inactive'
   description?: string
+  /** 随渠道一起创建的密钥 */
+  keys?: string[]
   body_rules?: BodyRule[]
   balance_provider?: BalanceProvider | ''
   balance_threshold?: number | null
@@ -147,26 +147,17 @@ export interface ChannelListParams {
   sort_order?: 'asc' | 'desc'
 }
 
-export interface CreateChannelKeyRequest {
-  channel_id: number
-  channel_key_value: string
-  channel_key_group: string
+export interface AddChannelKeysResult {
+  success_count: number
+  skipped_count: number
+}
+
+export interface UpdateChannelKeyRequest {
+  status?: 'active' | 'inactive'
   remark?: string
 }
 
-export interface ResetChannelKeyRequest {
-  status?: 'active' | 'inactive'
-}
-
 export interface ChannelKeyHealthResult {
-  channel_key_id: number
-  channel_key_remark: string
-  status: 'healthy' | 'unhealthy' | 'error'
-  message: string
-  latency: string
-}
-
-export interface SingleChannelKeyHealthResult {
   channel_key_id: number
   channel_key_remark: string
   status: 'healthy' | 'unhealthy' | 'error'
@@ -187,7 +178,6 @@ export interface ModelDiffType {
   type: 'added' | 'removed' | 'existing'
   model: string
   channel_model: string
-  key_groups?: string[]
   existing_config?: ChannelModelConfig
 }
 
@@ -214,32 +204,25 @@ export interface SyncResult {
 export interface ModelConfigItem {
   model: string
   channel_model: string
-  weight?: number
-  endpoint_types?: string[]
-  key_groups?: string[]
-  test_prompt?: string
-  remark?: string
-  priority?: number
-  protocol_map?: Record<string, string>
+  weight: number
+  priority: number
+  status: 'active' | 'inactive'
+  endpoint_types: string[]
+  protocol_map: Record<string, string>
+  test_prompt: string
+  remark: string
 }
 
-export interface ModelConfigUpdateItem {
+export interface ModelConfigUpdateItem extends ModelConfigItem {
   id: number
-  model: string
-  channel_model: string
-  weight?: number
-  endpoint_types?: string[]
-  key_groups?: string[]
-  test_prompt?: string
-  remark?: string
-  priority?: number
-  protocol_map?: Record<string, string>
 }
 
 export interface ApplySyncRequest {
   add_models: ModelConfigItem[]
   update_models: ModelConfigUpdateItem[]
   delete_model_ids: number[]
+  /** 为尚不存在的统一模型自动建档 */
+  create_missing_models?: boolean
 }
 
 export interface ApplySyncResponse {
@@ -248,6 +231,7 @@ export interface ApplySyncResponse {
   added_count: number
   updated_count: number
   deleted_count: number
+  created_models: string[]
 }
 
 export interface TestModeResult {
@@ -271,6 +255,9 @@ export interface TestModelResponse {
   channel_model: string
   model: string
   latency?: string
+  endpoint_type?: string
+  /** 发生协议转换时的上游协议 */
+  upstream_type?: string
   non_stream: TestModeResult
   stream: TestModeResult
 }

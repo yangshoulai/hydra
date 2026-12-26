@@ -3,17 +3,17 @@
     <div class="metric-grid">
       <div class="metric-tile">
         <div class="metric-tile__label">统一模型</div>
-        <div class="metric-tile__value">{{ stats?.total ?? '—' }}</div>
+        <div class="metric-tile__value">{{ stats?.total ?? '' }}</div>
         <div class="metric-tile__meta">可路由 {{ stats?.routable ?? 0 }} 个</div>
       </div>
       <div class="metric-tile">
         <div class="metric-tile__label">已关联模型库</div>
-        <div class="metric-tile__value">{{ stats?.linked ?? '—' }}</div>
+        <div class="metric-tile__value">{{ stats?.linked ?? '' }}</div>
         <div class="metric-tile__meta">自动更新 {{ stats?.auto_sync ?? 0 }} 个</div>
       </div>
       <div class="metric-tile">
         <div class="metric-tile__label">模型库</div>
-        <div class="metric-tile__value">{{ catalogStatus?.total ?? '—' }}</div>
+        <div class="metric-tile__value">{{ catalogStatus?.total ?? '' }}</div>
         <div class="metric-tile__meta">来源 models.dev</div>
       </div>
       <div class="metric-tile">
@@ -77,21 +77,8 @@
               <div class="sync-settings">
                 <div class="sync-settings__title">自动同步</div>
                 <div class="sync-settings__row">
-                  <span>定时从模型库更新</span>
+                  <span>每天从模型库更新</span>
                   <n-switch v-model:value="syncSettings.auto_sync" size="small" />
-                </div>
-                <div class="sync-settings__row">
-                  <span>同步间隔</span>
-                  <n-input-number
-                    v-model:value="syncSettings.interval_hours"
-                    size="small"
-                    :min="1"
-                    :max="720"
-                    :disabled="!syncSettings.auto_sync"
-                    style="width: 120px"
-                  >
-                    <template #suffix>小时</template>
-                  </n-input-number>
                 </div>
                 <p class="form-hint">仅更新开启「自动更新」的模型；手动维护的元数据不受影响。</p>
                 <n-space justify="end">
@@ -120,12 +107,13 @@
           :data="models"
           :pagination="false"
           :loading="loading"
-          :locale="tableLocale"
           :single-line="false"
           :scroll-x="1350"
           :row-key="(row: Model) => row.id"
           @update:sorter="handleSorterChange"
-        />
+        >
+          <template #empty><table-empty :text="tableLocale.emptyText" /></template>
+        </n-data-table>
 
         <div class="table-pagination">
           <n-pagination
@@ -148,6 +136,7 @@
 </template>
 
 <script setup lang="ts">
+import TableEmpty from '@/components/TableEmpty.vue'
 import { computed, h, onMounted, reactive, ref } from 'vue'
 import { useRouteSearch } from '@/composables/useRouteSearch'
 import {
@@ -157,7 +146,6 @@ import {
   NDataTable,
   NIcon,
   NInput,
-  NInputNumber,
   NPagination,
   NPopover,
   NSelect,
@@ -184,6 +172,7 @@ import ModelEditorDrawer from '@/components/ModelEditorDrawer.vue'
 import ModelCatalogDrawer from '@/components/ModelCatalogDrawer.vue'
 import { CAPABILITY_OPTIONS } from '@/utils/modelSpec'
 import { renderCapabilityTags, renderContextCell, renderPriceCell, renderVendorCell } from '@/utils/modelRender'
+import { renderActionIcon } from '@/utils/tableActions'
 import { toastApiError } from '@/utils/error'
 import { feedback } from '@/services/feedback'
 
@@ -219,7 +208,7 @@ const sortState = reactive({
 
 const pagination = reactive({ page: 1, pageSize: 20, total: 0 })
 
-const syncSettings = reactive({ auto_sync: true, interval_hours: 24 })
+const syncSettings = reactive({ auto_sync: true })
 
 const vendorNameMap = computed(() => new Map(vendors.value.map((item) => [item.vendor, item.vendor_name])))
 const vendorFilterOptions = computed(() =>
@@ -249,7 +238,7 @@ const syncMetaText = computed(() => {
   if (!status) return ''
   if (status.last_error) return `失败：${status.last_error}`
   if (!status.auto_sync) return '自动同步已关闭'
-  return `每 ${status.interval_hours} 小时自动同步`
+  return '每天自动同步'
 })
 
 function sortOrderOf(key: SortKey) {
@@ -273,7 +262,7 @@ const columns = computed<DataTableColumns<Model>>(() => [
             tooltip: '复制模型名',
             ariaLabel: `复制模型名 ${row.name}`,
             icon: CopyOutline,
-            onClick: (event) => handleCopyModelName(row, event),
+            onClick: () => handleCopyModelName(row),
           }),
         ]),
         row.display_name && row.display_name !== row.name ? h('div', { class: 'muted' }, row.display_name) : null,
@@ -289,7 +278,7 @@ const columns = computed<DataTableColumns<Model>>(() => [
       const tip = row.available
         ? '已出现在 /v1/models，可被客户端调用'
         : (row.channel_count ?? 0) > 0
-          ? '已配置渠道，但没有启用的渠道 / 渠道模型、匹配密钥分组的可用密钥或端点类型，或已全部熔断'
+          ? '已配置渠道，但没有可用的路由：渠道、模型配置或密钥已停用，或正处于熔断冷却中'
           : '尚未配置任何渠道，不会出现在 /v1/models'
       return h(NTooltip, null, { trigger: () => tag, default: () => tip })
     },
@@ -345,39 +334,13 @@ const columns = computed<DataTableColumns<Model>>(() => [
     render: (row) =>
       h(NSpace, { size: 4, justify: 'center', class: 'table-action-group' }, {
         default: () => [
-          renderActionIcon({ tooltip: '关联渠道', ariaLabel: `查看模型 ${row.name} 的关联渠道`, icon: LayersOutline, onClick: () => handleViewChannels(row) }),
+          renderActionIcon({ tooltip: '路由配置', ariaLabel: `查看模型 ${row.name} 的路由配置`, icon: LayersOutline, onClick: () => handleViewChannels(row) }),
           renderActionIcon({ tooltip: '编辑', ariaLabel: `编辑模型 ${row.name}`, icon: PencilOutline, onClick: () => openEdit(row) }),
           renderActionIcon({ tooltip: '删除', ariaLabel: `删除模型 ${row.name}`, icon: TrashOutline, type: 'error', onClick: () => handleDelete(row) }),
         ],
       }),
   },
 ])
-
-function renderActionIcon(options: {
-  tooltip: string
-  ariaLabel: string
-  icon: typeof CopyOutline
-  type?: 'default' | 'error'
-  onClick: (event: MouseEvent) => void
-}) {
-  return h(NTooltip, null, {
-    trigger: () =>
-      h(
-        NButton,
-        {
-          class: 'table-action-btn',
-          size: 'tiny',
-          quaternary: true,
-          circle: true,
-          type: options.type ?? 'default',
-          'aria-label': options.ariaLabel,
-          onClick: options.onClick,
-        },
-        { icon: () => h(NIcon, null, { default: () => h(options.icon) }) },
-      ),
-    default: () => options.tooltip,
-  })
-}
 
 function handleSorterChange(sorter: { columnKey: string; order: 'ascend' | 'descend' | false } | null) {
   if (sorter?.columnKey && sorter.order) {
@@ -439,7 +402,6 @@ async function loadMeta() {
   if (statusResult.status === 'fulfilled') {
     catalogStatus.value = statusResult.value
     syncSettings.auto_sync = statusResult.value.auto_sync
-    syncSettings.interval_hours = statusResult.value.interval_hours
   }
 }
 
@@ -470,7 +432,6 @@ async function handleSaveSyncSettings() {
   try {
     catalogStatus.value = await catalogApi.updateSettings({
       auto_sync: syncSettings.auto_sync,
-      interval_hours: syncSettings.interval_hours,
       source_url: catalogStatus.value?.source_url ?? '',
     })
     feedback.message?.success('同步设置已保存')
@@ -516,8 +477,7 @@ function handleViewChannels(model: Model) {
   showChannelsDrawer.value = true
 }
 
-function handleCopyModelName(model: Model, event: MouseEvent) {
-  event.stopPropagation()
+function handleCopyModelName(model: Model) {
   navigator.clipboard
     .writeText(model.name)
     .then(() => feedback.message?.success(`已复制模型名：${model.name}`))

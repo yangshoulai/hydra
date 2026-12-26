@@ -86,15 +86,15 @@ func TestEndToEndGateway(t *testing.T) {
 	if err := repos.ChannelRepo.Create(ctx, channel); err != nil {
 		t.Fatal(err)
 	}
-	if err := repos.ChannelKeyRepo.Create(ctx, &models.ChannelKey{ChannelID: channel.ID, ChannelKeyValue: "sk-up", Status: "active", ChannelKeyGroup: "Default"}); err != nil {
+	if err := repos.ChannelKeyRepo.Create(ctx, &models.ChannelKey{ChannelID: channel.ID, ChannelKeyValue: "sk-up", Status: "active"}); err != nil {
 		t.Fatal(err)
 	}
 	for _, cfg := range []*models.ChannelModelConfig{
 		{ChannelID: channel.ID, Model: "claude-x", ChannelModel: "gpt-up", Weight: 100, Status: "active",
-			EndpointTypes: []string{endpoint.TypeAnthropicMessages}, KeyGroups: []string{"Default"},
-			ProtocolMap: map[string]string{endpoint.TypeAnthropicMessages: endpoint.TypeOpenAIChatCompletions}},
+			EndpointTypes: []string{endpoint.TypeAnthropicMessages},
+			ProtocolMap:   map[string]string{endpoint.TypeAnthropicMessages: endpoint.TypeOpenAIChatCompletions}},
 		{ChannelID: channel.ID, Model: "embed-x", ChannelModel: "embed-up", Weight: 100, Status: "active",
-			EndpointTypes: []string{endpoint.TypeOpenAIEmbeddings}, KeyGroups: []string{"Default"}},
+			EndpointTypes: []string{endpoint.TypeOpenAIEmbeddings}},
 	} {
 		if err := repos.ModelConfigRepo.Create(ctx, cfg); err != nil {
 			t.Fatal(err)

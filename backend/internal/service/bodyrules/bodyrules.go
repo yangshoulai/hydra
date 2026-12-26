@@ -1,4 +1,5 @@
-package proxy
+// Package bodyrules 按渠道规则改写发往上游的 JSON 请求体。
+package bodyrules
 
 import (
 	"bytes"
@@ -6,11 +7,12 @@ import (
 	"mime"
 	"strings"
 
+	"github.com/yangshoulai/hydra/internal/endpoint"
 	"github.com/yangshoulai/hydra/internal/models"
 )
 
-// applyBodyRules 对 JSON 请求体执行渠道改写规则；非 JSON 或无匹配规则时原样返回。
-func applyBodyRules(body []byte, contentType string, endpointType string, rules []models.BodyRule) ([]byte, bool) {
+// Apply 对 JSON 请求体执行渠道改写规则；非 JSON 或无匹配规则时原样返回。
+func Apply(body []byte, contentType string, endpointType string, rules []models.BodyRule) ([]byte, bool) {
 	if len(rules) == 0 || len(body) == 0 {
 		return body, false
 	}
@@ -41,7 +43,7 @@ func applyBodyRules(body []byte, contentType string, endpointType string, rules 
 	if !changed {
 		return body, false
 	}
-	out, err := json.Marshal(payload)
+	out, err := endpoint.EncodeJSON(payload)
 	if err != nil {
 		return body, false
 	}

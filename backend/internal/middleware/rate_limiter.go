@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/yangshoulai/hydra/internal/endpoint"
 	configService "github.com/yangshoulai/hydra/internal/service/config"
 )
 
@@ -105,10 +106,9 @@ func (l *ProxyRateLimiter) Handle() gin.HandlerFunc {
 				)
 			}
 			c.Header("Retry-After", "1")
-			c.JSON(http.StatusTooManyRequests, gin.H{
-				"error": "rate limit exceeded",
+			endpoint.AbortWithClientError(c, endpoint.ClientError{
+				Status: http.StatusTooManyRequests, Message: "Rate limit exceeded. Please retry after a moment.", Code: "rate_limit_exceeded", TraceID: traceID,
 			})
-			c.Abort()
 			return
 		}
 

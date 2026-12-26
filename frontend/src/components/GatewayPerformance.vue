@@ -1,10 +1,13 @@
 <template>
   <section class="panel-card">
     <header class="panel-card__header table-toolbar"><div><h3 class="panel-card__title">延迟与重试（近 24 小时）</h3><span class="form-hint">首内容从客户端请求开始计时，不含网关保活空白；输出速度 = 输出 Token ÷ 首内容之后的生成耗时。旧记录未采集时显示空缺。</span></div><div class="table-toolbar__actions"><n-select v-model:value="group" size="small" style="width:130px" :options="[{label:'按模型',value:'model'},{label:'按渠道',value:'channel'},{label:'按渠道模型',value:'channel_model'}]" aria-label="延迟统计分组" /><n-button size="small" :loading="loading" @click="load">刷新</n-button></div></header>
-    <div class="panel-card__body"><p v-if="error" class="form-hint">{{ error }}</p><n-data-table :locale="{emptyText:'近 24 小时暂无已完成的请求'}" :columns="columns" :data="rows" :loading="loading" :pagination="{pageSize:5}" :scroll-x="1120" /></div>
+    <div class="panel-card__body"><p v-if="error" class="form-hint">{{ error }}</p><n-data-table :columns="columns" :data="rows" :loading="loading" :pagination="{pageSize:5}" :scroll-x="1120">
+  <template #empty><table-empty text="近 24 小时暂无已完成的请求" /></template>
+</n-data-table></div>
   </section>
 </template>
 <script setup lang="ts">
+import TableEmpty from '@/components/TableEmpty.vue'
 import { onMounted,onUnmounted,ref,watch } from 'vue'
 import { NButton,NDataTable,NSelect,type DataTableColumns } from 'naive-ui'
 import { apiClient } from '@/services/api'

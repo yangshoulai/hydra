@@ -147,13 +147,23 @@ func (r *AccessTokenRepository) ListWithFilter(
 	return tokens, total, err
 }
 
-// Update 更新令牌
+// ExistsByName 是否已有同名令牌（excludeID 用于编辑时排除自身）
+func (r *AccessTokenRepository) ExistsByName(ctx context.Context, name string, excludeID uint) (bool, error) {
+	var count int64
+	err := r.db.WithContext(ctx).Model(&models.AccessToken{}).Where("name = ? AND id <> ?", name, excludeID).Count(&count).Error
+	return count > 0, err
+}
+
+// Update 更新令牌的可编辑字段。
+// 用量、费用与最后使用时间由请求链路并发累加，不能用读取时的旧值整行覆盖。
 func (r *AccessTokenRepository) Update(ctx context.Context, token *models.AccessToken) error {
-	if token != nil {
-		r.cache.invalidateByID(token.ID)
-		r.cache.invalidateHash(token.TokenHash)
-	}
-	return r.db.WithContext(ctx).Save(token).Error
+	err := r.db.WithContext(ctx).Model(token).
+		Select("name", "status", "expires_at", "allowed_models", "budget_usd", "budget_period", "rpm_limit", "tpm_limit", "max_concurrency").
+		Updates(token).Error
+	// 写入后再清缓存，避免并发鉴权把旧值重新放回缓存
+	r.cache.invalidateByID(token.ID)
+	r.cache.invalidateHash(token.TokenHash)
+	return err
 }
 
 // InvalidateCache 清空令牌鉴权缓存（批量修改令牌白名单后调用）
@@ -183,25 +193,14 @@ func (r *AccessTokenRepository) UpdateLastUsed(ctx context.Context, id uint) err
 
 // Delete 删除令牌
 func (r *AccessTokenRepository) Delete(ctx context.Context, id uint) error {
-	r.cache.invalidateByID(id)
 	var token models.AccessToken
-	if err := r.db.WithContext(ctx).Select("id", "token_hash").First(&token, id).Error; err == nil {
+	hashErr := r.db.WithContext(ctx).Select("id", "token_hash").First(&token, id).Error
+	err := r.db.WithContext(ctx).Delete(&models.AccessToken{}, id).Error
+	r.cache.invalidateByID(id)
+	if hashErr == nil {
 		r.cache.invalidateHash(token.TokenHash)
 	}
-	return r.db.WithContext(ctx).Delete(&models.AccessToken{}, id).Error
-}
-
-// ToggleStatus 切换令牌状态
-func (r *AccessTokenRepository) ToggleStatus(ctx context.Context, id uint, status string) error {
-	r.cache.invalidateByID(id)
-	var token models.AccessToken
-	if err := r.db.WithContext(ctx).Select("id", "token_hash").First(&token, id).Error; err == nil {
-		r.cache.invalidateHash(token.TokenHash)
-	}
-	return r.db.WithContext(ctx).
-		Model(&models.AccessToken{}).
-		Where("id = ?", id).
-		Update("status", status).Error
+	return err
 }
 
 // SpentSince 返回令牌在 since 之后的估算费用；since 为 nil 时返回累计费用。

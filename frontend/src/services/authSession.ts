@@ -20,6 +20,18 @@ export function saveAuthTokens(accessToken: string, refreshToken: string) {
   localStorage.setItem('refresh_token', refreshToken)
 }
 
+const DEFAULT_PASSWORD_KEY = 'hydra-default-password'
+
+/** 是否仍在使用初始密码（登录时由服务端告知） */
+export function usesDefaultPassword(): boolean {
+  return localStorage.getItem(DEFAULT_PASSWORD_KEY) === 'true'
+}
+
+export function setDefaultPasswordFlag(value: boolean) {
+  if (value) localStorage.setItem(DEFAULT_PASSWORD_KEY, 'true')
+  else localStorage.removeItem(DEFAULT_PASSWORD_KEY)
+}
+
 export function clearAuthTokens() {
   localStorage.removeItem('access_token')
   localStorage.removeItem('refresh_token')

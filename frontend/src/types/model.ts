@@ -133,7 +133,6 @@ export interface CatalogSyncResult {
 export interface CatalogStatus {
   source_url: string
   auto_sync: boolean
-  interval_hours: number
   total: number
   last_synced_at: string | null
   next_sync_at: string | null
@@ -145,7 +144,6 @@ export interface CatalogStatus {
 
 export interface CatalogSettings {
   auto_sync: boolean
-  interval_hours: number
   source_url: string
 }
 

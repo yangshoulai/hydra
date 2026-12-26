@@ -55,6 +55,11 @@ func (fc *FailureClassifier) ClassifyHTTPErrorWithBody(statusCode int, body []by
 		return FailureTypeNone, FailureScopeNone, "正常（" + strconv.Itoa(statusCode) + "）"
 	}
 
+	// 不跟随重定向，避免密钥发往其它地址；通常说明渠道地址填写有误
+	if statusCode >= 300 && statusCode < 400 {
+		return FailureTypeSoft, FailureScopeModelConfig, "上游返回重定向，请检查渠道地址（" + strconv.Itoa(statusCode) + "）"
+	}
+
 	bodyText := strings.ToLower(string(body))
 
 	// 认证、授权、账单与配额问题默认归因到 Key；根据响应体再区分 hard/soft。
@@ -82,6 +87,10 @@ func (fc *FailureClassifier) ClassifyHTTPErrorWithBody(statusCode int, body []by
 
 	// 400 的错误一般是代理的报文结构或者内容有问题（不合适的内容），不应该熔断
 	if statusCode == 400 {
+		// 部分上游用 400 表示账户余额不足（如 Anthropic），应归因到密钥
+		if containsAny(bodyText, balanceExhaustedKeywords) {
+			return FailureTypeSoft, FailureScopeKey, "密钥额度或账单限制（400）"
+		}
 		return FailureTypeSoft, FailureScopeNone, "代理客户端故障（" + strconv.Itoa(statusCode) + "）"
 	}
 
@@ -133,6 +142,15 @@ var softKeyFailureKeywords = []string{
 	"insufficient balance",
 	"balance not enough",
 	"payment required",
+}
+
+// balanceExhaustedKeywords 用于 400 响应，只收录不会出现在普通参数错误中的完整短语
+var balanceExhaustedKeywords = []string{
+	"credit balance is too low",
+	"insufficient_quota",
+	"insufficient balance",
+	"insufficient_balance",
+	"余额不足",
 }
 
 func containsAny(text string, keywords []string) bool {

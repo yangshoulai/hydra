@@ -3,6 +3,7 @@ package proxy
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"mime"
@@ -11,6 +12,8 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/yangshoulai/hydra/internal/endpoint"
+	"github.com/yangshoulai/hydra/internal/service/convert"
 )
 
 // NonStreamForwardResult 非流式转发结果
@@ -28,6 +31,8 @@ type StreamForwardResult struct {
 	ResponseCommitted     bool
 	StreamChunks          int
 	FirstChunkMS          int
+	IsSSE                 bool
+	MidEvent              bool // 已写出的 SSE 停在事件中间
 }
 
 const (
@@ -161,19 +166,10 @@ func (rf *ResponseForwarder) prepareNonStreamBody(
 	body []byte,
 	channelModel string,
 	model string,
-	traceID string,
 ) []byte {
 	contentType := upstreamResp.Header.Get("Content-Type")
-	if len(body) > 0 && (contentType == "" || bytes.Contains([]byte(contentType), []byte("application/json"))) {
-		modifiedBody, replaceErr := rf.replaceModelInJSON(body, channelModel, model, traceID)
-		if replaceErr != nil {
-			rf.logger.Debug("替换 JSON 响应中的模型名失败",
-				slog.String("trace_id", traceID),
-				slog.String("error", replaceErr.Error()),
-			)
-		} else {
-			body = modifiedBody
-		}
+	if len(body) > 0 && (contentType == "" || strings.Contains(contentType, "application/json")) {
+		body, _ = rewriteResponseModel(body, channelModel, model)
 	}
 	return body
 }
@@ -203,7 +199,7 @@ func (rf *ResponseForwarder) ForwardNonStreamResponse(
 	model string,
 	traceID string,
 ) (*NonStreamForwardResult, error) {
-	body = rf.prepareNonStreamBody(upstreamResp, body, channelModel, model, traceID)
+	body = rf.prepareNonStreamBody(upstreamResp, body, channelModel, model)
 
 	rf.copyResponseHeaders(upstreamResp, c)
 	c.Status(upstreamResp.StatusCode)
@@ -262,6 +258,7 @@ func (rf *ResponseForwarder) ForwardStreamResponse(
 	if isSSEContentType(upstreamResp.Header.Get("Content-Type")) {
 		modelRewriter = newStreamModelRewriter(channelModel, model)
 	}
+	var sseBoundary *sseEventBoundaryTracker
 	buildResult := func() *StreamForwardResult {
 		return &StreamForwardResult{
 			ResponseBody:          capture.String(),
@@ -269,6 +266,8 @@ func (rf *ResponseForwarder) ForwardStreamResponse(
 			ResponseCommitted:     responseCommitted,
 			StreamChunks:          streamCounter.Count(),
 			FirstChunkMS:          firstChunkMS,
+			IsSSE:                 sseBoundary != nil,
+			MidEvent:              sseBoundary != nil && !sseBoundary.CanWriteKeepalive(),
 		}
 	}
 
@@ -284,7 +283,6 @@ func (rf *ResponseForwarder) ForwardStreamResponse(
 	}
 	c.Header("X-Accel-Buffering", "no")
 	enableSSEKeepalive := shouldSendSSEKeepalive(c.Writer.Header().Get("Content-Type"))
-	var sseBoundary *sseEventBoundaryTracker
 	if enableSSEKeepalive {
 		sseBoundary = newSSEEventBoundaryTracker()
 	}
@@ -401,15 +399,20 @@ func (rf *ResponseForwarder) ForwardStreamResponse(
 		}
 	}()
 
-	writePart := func(part []byte) error {
+	// 首个事件完整到达前先暂存：上游可能以 200 + 错误事件响应，此时尚未提交，仍可重试。
+	inspector := newFirstEventInspector(enableSSEKeepalive)
+	errorWatcher := &streamErrorWatcher{enabled: enableSSEKeepalive}
+	writePart := func(part []byte, final bool) error {
+		if !responseCommitted {
+			ready, err := inspector.Observe(part, final)
+			if err != nil {
+				return err
+			}
+			part = ready
+		}
 		if len(part) == 0 {
 			return nil
 		}
-		if !firstChunkSeen {
-			firstChunkSeen = true
-			firstChunkMS = int(time.Since(startTime).Milliseconds())
-		}
-
 		resetKeepaliveTimer()
 		if !responseCommitted {
 			// 只有确认有可转发上游字节后才提交 2xx；空流和首包空闲仍可安全重试。
@@ -423,9 +426,10 @@ func (rf *ResponseForwarder) ForwardStreamResponse(
 		if written > 0 {
 			capture.Write(part[:written])
 			streamCounter.Observe(part[:written])
+			errorWatcher.Observe(part[:written])
 		}
 		if err != nil {
-			return err
+			return fmt.Errorf("%w: %v", ErrClientWrite, err)
 		}
 		flusher.Flush()
 		return nil
@@ -449,7 +453,7 @@ func (rf *ResponseForwarder) ForwardStreamResponse(
 					capture.Write(keepalive[:written])
 				}
 				if err != nil {
-					return buildResult(), err
+					return buildResult(), fmt.Errorf("%w: %v", ErrClientWrite, err)
 				}
 				flusher.Flush()
 			}
@@ -467,7 +471,7 @@ func (rf *ResponseForwarder) ForwardStreamResponse(
 					firstChunkMS = int(time.Since(startTime).Milliseconds())
 				}
 				part := modelRewriter.Transform(result.part, false)
-				if err := writePart(part); err != nil {
+				if err := writePart(part, false); err != nil {
 					return buildResult(), err
 				}
 			}
@@ -476,7 +480,7 @@ func (rf *ResponseForwarder) ForwardStreamResponse(
 				continue
 			}
 			if result.err == io.EOF {
-				if err := writePart(modelRewriter.Transform(nil, true)); err != nil {
+				if err := writePart(modelRewriter.Transform(nil, true), true); err != nil {
 					return buildResult(), err
 				}
 				goto streamEnd
@@ -492,8 +496,103 @@ streamEnd:
 			Message: "空流式响应体",
 		}
 	}
+	if errorWatcher.err != nil {
+		return buildResult(), &forwardedStreamError{cause: errorWatcher.err}
+	}
 
 	return buildResult(), nil
+}
+
+// firstEventInspector 在提交响应前检查首个 data 事件是否为错误对象。
+type firstEventInspector struct {
+	enabled bool
+	head    []byte
+}
+
+const maxFirstEventBytes = 64 * 1024
+
+func newFirstEventInspector(enabled bool) *firstEventInspector {
+	return &firstEventInspector{enabled: enabled}
+}
+
+// Observe 返回可以写出的内容；首个事件尚不完整时返回空，确认为错误时返回 error。
+func (i *firstEventInspector) Observe(part []byte, final bool) ([]byte, error) {
+	if !i.enabled {
+		return part, nil
+	}
+	i.head = append(i.head, part...)
+	rest := i.head
+	for len(rest) > 0 {
+		index := bytes.IndexByte(rest, '\n')
+		if index < 0 && !final {
+			break
+		}
+		line := rest
+		if index >= 0 {
+			line, rest = rest[:index], rest[index+1:]
+		} else {
+			rest = nil
+		}
+		line = bytes.TrimSpace(line)
+		switch {
+		case bytes.HasPrefix(line, []byte("data:")):
+			if detail, isError := endpoint.ErrorInSuccessBody(bytes.TrimSpace(line[len("data:"):])); isError {
+				return nil, &convert.UpstreamError{Type: detail.Type, Message: detail.Message}
+			}
+			return i.release(), nil
+		case bytes.HasPrefix(line, []byte(":")):
+			// 上游主动发送的保活注释需要立即转发
+			return i.release(), nil
+		}
+	}
+	if final || len(i.head) > maxFirstEventBytes {
+		return i.release(), nil
+	}
+	return nil, nil
+}
+
+func (i *firstEventInspector) release() []byte {
+	head := i.head
+	i.head, i.enabled = nil, false
+	return head
+}
+
+// forwardedStreamError 上游在流中途返回了错误事件，且该事件已原样转发给客户端
+type forwardedStreamError struct{ cause error }
+
+func (e *forwardedStreamError) Error() string { return e.cause.Error() }
+func (e *forwardedStreamError) Unwrap() error { return e.cause }
+
+// streamErrorWatcher 识别已转发内容中的错误事件，避免把中途报错的流记为成功
+type streamErrorWatcher struct {
+	enabled bool
+	line    []byte
+	skip    bool // 当前行过长，跳过到行尾
+	err     error
+}
+
+func (w *streamErrorWatcher) Observe(part []byte) {
+	for w.enabled && w.err == nil && len(part) > 0 {
+		index := bytes.IndexByte(part, '\n')
+		chunk := part
+		if index >= 0 {
+			chunk = part[:index]
+		}
+		if !w.skip {
+			w.line = append(w.line, chunk...)
+			w.skip = len(w.line) > maxFirstEventBytes
+		}
+		if index < 0 {
+			return
+		}
+		if data, ok := bytes.CutPrefix(bytes.TrimSpace(w.line), []byte("data:")); ok && !w.skip && bytes.Contains(data, []byte(`"error"`)) {
+			if detail, isError := endpoint.ErrorInSuccessBody(bytes.TrimSpace(data)); isError {
+				w.err = &convert.UpstreamError{Type: detail.Type, Message: detail.Message}
+			}
+		}
+		w.line, w.skip = w.line[:0], false
+		part = part[index+1:]
+	}
 }
 
 // streamCapture 保留有界的流式尾部报文。token usage 通常在末尾事件中，
@@ -665,15 +764,8 @@ func (r *streamModelRewriter) rewriteLine(line []byte) []byte {
 		return line
 	}
 
-	var data map[string]any
-	if err := json.Unmarshal(payload, &data); err != nil {
-		return line
-	}
-	if !rewriteModelFields(data, r.channelModel, r.model) {
-		return line
-	}
-	encoded, err := json.Marshal(data)
-	if err != nil {
+	encoded, changed := rewriteResponseModel(payload, r.channelModel, r.model)
+	if !changed {
 		return line
 	}
 
@@ -689,101 +781,47 @@ func (r *streamModelRewriter) rewriteLine(line []byte) []byte {
 	return prefix
 }
 
-// replaceModelInJSON 在 JSON 响应中替换模型名
-func (rf *ResponseForwarder) replaceModelInJSON(body []byte, channelModel string, model string, traceID string) ([]byte, error) {
-	var data map[string]any
-	if err := json.Unmarshal(body, &data); err != nil {
-		return body, err
-	}
-
-	if !rewriteModelFields(data, channelModel, model) {
-		return body, nil
-	}
-
-	modifiedBody, err := json.Marshal(data)
-	if err != nil {
-		return body, err
-	}
-
-	rf.logger.Debug("响应中的模型名已替换",
-		slog.String("trace_id", traceID),
-		slog.String("channel_model", channelModel),
-		slog.String("model", model),
-	)
-
-	return modifiedBody, nil
-}
-
-// rewriteModelFields 兼容 Chat Completions 根 model 与 Responses 事件中的 response.model。
-func rewriteModelFields(value any, channelModel string, model string) bool {
+// rewriteResponseModel 把响应中的渠道模型名还原为统一模型名。
+//
+// 只处理协议规定的位置：顶层 model、Responses 事件的 response.model、Messages 事件的 message.model；
+// 工具参数等业务内容里的同名字段以及数字精度都保持不变。
+func rewriteResponseModel(body []byte, channelModel, model string) ([]byte, bool) {
 	if channelModel == "" || model == "" || channelModel == model {
-		return false
+		return body, false
+	}
+	var data map[string]json.RawMessage
+	if err := json.Unmarshal(body, &data); err != nil || data == nil {
+		return body, false
 	}
 	changed := false
-	switch data := value.(type) {
-	case map[string]any:
-		if upstreamModel, ok := data["model"].(string); ok && upstreamModel == channelModel {
-			data["model"] = model
-			changed = true
+	var current string
+	if raw, ok := data["model"]; ok && json.Unmarshal(raw, &current) == nil && current == channelModel {
+		encoded, err := json.Marshal(model)
+		if err != nil {
+			return body, false
 		}
-		for _, nested := range data {
-			if rewriteModelFields(nested, channelModel, model) {
+		data["model"] = encoded
+		changed = true
+	}
+	for _, key := range []string{"response", "message"} {
+		if nested, ok := data[key]; ok {
+			if rewritten, nestedChanged := rewriteResponseModel(nested, channelModel, model); nestedChanged {
+				data[key] = rewritten
 				changed = true
 			}
 		}
-	case []any:
-		for _, nested := range data {
-			if rewriteModelFields(nested, channelModel, model) {
-				changed = true
-			}
-		}
 	}
-	return changed
-}
-
-// ForwardErrorResponse 转发错误响应
-func (rf *ResponseForwarder) ForwardErrorResponse(c *gin.Context, statusCode int, message string, traceID string) {
-	if !ShouldSuppressProxyLogging(c) {
-		rf.logger.Debug("转发错误响应",
-			slog.String("trace_id", traceID),
-			slog.Int("status_code", statusCode),
-			slog.String("message", message),
-		)
+	if !changed {
+		return body, false
 	}
-
-	c.JSON(statusCode, gin.H{
-		"error": gin.H{
-			"message": message,
-			"type":    "hydra_error",
-			"code":    statusCode,
-		},
-	})
-}
-
-// ForwardLockedErrorBody 在非流式保活已提交响应后追加错误 JSON。
-// 此时 HTTP 状态码已经锁定，不能再调用 c.JSON 或改写状态码。
-func (rf *ResponseForwarder) ForwardLockedErrorBody(c *gin.Context, message string, traceID string) (string, error) {
-	if !ShouldSuppressProxyLogging(c) {
-		rf.logger.Debug("转发状态码锁定后的错误响应体",
-			slog.String("trace_id", traceID),
-			slog.String("message", message),
-		)
-	}
-
-	payload, err := json.Marshal(gin.H{
-		"error": gin.H{
-			"message":       message,
-			"type":          "hydra_error",
-			"code":          http.StatusOK,
-			"status_locked": true,
-		},
-	})
+	encoded, err := endpoint.EncodeJSON(data)
 	if err != nil {
-		return "", err
+		return body, false
 	}
+	return encoded, true
+}
 
-	if err := rf.writeBodyChunks(c, payload); err != nil {
-		return string(payload), err
-	}
-	return string(payload), nil
+// ForwardErrorResponse 以客户端所用协议的格式返回错误
+func (rf *ResponseForwarder) ForwardErrorResponse(c *gin.Context, statusCode int, message string, traceID string) {
+	endpoint.AbortWithClientError(c, endpoint.ClientError{Status: statusCode, Message: message, TraceID: traceID})
 }

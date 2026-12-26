@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/yangshoulai/hydra/internal/endpoint"
+	"github.com/yangshoulai/hydra/internal/service/bodyrules"
 	"github.com/yangshoulai/hydra/internal/service/convert"
 	"github.com/yangshoulai/hydra/internal/service/upstreamhttp"
 )
@@ -40,7 +41,7 @@ type ReplayResult struct {
 	Truncated      bool              `json:"truncated"`
 }
 
-// Replay 重放请求：按模型配置替换模型名、选择分组匹配的密钥、必要时做协议转换。
+// Replay 重放请求：按模型配置替换模型名、必要时做协议转换，并应用渠道的请求体改写规则。
 // 不经过负载均衡与熔断器，也不写请求日志，结果仅用于排障对比。
 func (s *Service) Replay(ctx context.Context, traceID string, req ReplayRequest) (*ReplayResult, error) {
 	config, err := s.modelConfigRepo.FindByID(ctx, req.ModelConfigID)
@@ -48,7 +49,7 @@ func (s *Service) Replay(ctx context.Context, traceID string, req ReplayRequest)
 		return nil, fmt.Errorf("查询渠道模型配置失败: %w", err)
 	}
 	if config == nil {
-		return nil, inputError("channel model config not found")
+		return nil, inputError("渠道模型配置不存在")
 	}
 	channel, err := s.channelRepo.FindByID(ctx, config.ChannelID)
 	if err != nil {
@@ -57,7 +58,7 @@ func (s *Service) Replay(ctx context.Context, traceID string, req ReplayRequest)
 	if channel == nil {
 		return nil, ErrChannelNotFound
 	}
-	apiKey, err := s.pickKey(ctx, channel.ID, nil, config)
+	apiKey, err := s.pickKey(ctx, channel.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -66,7 +67,7 @@ func (s *Service) Replay(ctx context.Context, traceID string, req ReplayRequest)
 	targetType := req.EndpointType
 	if upstream := config.ProtocolMap[req.EndpointType]; upstream != "" {
 		if converter, ok := convert.Get(req.EndpointType, upstream); ok {
-			converted, err := converter.ConvertRequest(body)
+			converted, err := converter.ConvertRequest(body, config.ChannelModel)
 			if err != nil {
 				return nil, inputError("协议转换失败: %s", err.Error())
 			}
@@ -79,7 +80,9 @@ func (s *Service) Replay(ctx context.Context, traceID string, req ReplayRequest)
 	if err != nil {
 		return nil, inputError("不支持的端点类型: %s", targetType)
 	}
-	url := strings.TrimRight(channel.BaseURL, "/") + ep.GetPath()
+	url := endpoint.JoinURL(channel.BaseURL, ep.GetPath())
+	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, nil)
 	if err != nil {
 		return nil, err
@@ -94,6 +97,7 @@ func (s *Service) Replay(ctx context.Context, traceID string, req ReplayRequest)
 	if err != nil {
 		return nil, inputError("构造上游请求失败: %s", err.Error())
 	}
+	finalBody, _ = bodyrules.Apply(finalBody, contentType, targetType, channel.BodyRules)
 	httpReq.Body = io.NopCloser(bytes.NewReader(finalBody))
 	httpReq.ContentLength = int64(len(finalBody))
 

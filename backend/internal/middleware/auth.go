@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/yangshoulai/hydra/internal/endpoint"
 	"github.com/yangshoulai/hydra/internal/repository"
 )
 
@@ -68,41 +69,19 @@ func (u *accessTokenLastUsedUpdater) Schedule(tokenID uint) {
 func Auth(tokenRepo *repository.AccessTokenRepository, logger *slog.Logger) gin.HandlerFunc {
 	lastUsedUpdater := newAccessTokenLastUsedUpdater(tokenRepo)
 	return func(c *gin.Context) {
-		var tokenValue string
-
-		xApiKeyValue := c.GetHeader("X-Api-Key")
-		authorizationValue := c.GetHeader("Authorization")
-		if authorizationValue != "" {
-			// 解析 Bearer token
-			parts := strings.SplitN(authorizationValue, " ", 2)
-			if len(parts) != 2 || parts[0] != "Bearer" {
-				c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid authorization header format"})
-				c.Abort()
-				return
-			}
-			tokenValue = parts[1]
-		} else if xApiKeyValue != "" {
-			tokenValue = xApiKeyValue
-		}
+		tokenValue := requestToken(c.Request)
 		if tokenValue == "" {
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "Missing authorization header"})
-			c.Abort()
+			abortUnauthorized(c, "Missing API key. Provide it in the Authorization header (Bearer YOUR_KEY) or the x-api-key header.")
 			return
 		}
-		// 验证 token
 		token, err := tokenRepo.FindByToken(c.Request.Context(), tokenValue)
 		if err != nil {
-			traceID := GetTraceID(c)
-			logger.Warn("令牌验证失败", slog.String("trace_id", traceID), slog.String("error", err.Error()))
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid or expired token"})
-			c.Abort()
+			logger.Warn("令牌验证失败", slog.String("trace_id", GetTraceID(c)), slog.String("error", err.Error()))
+			abortUnauthorized(c, "Invalid or expired API key.")
 			return
 		}
-
-		// 检查 token 是否启用
 		if !token.IsActive() {
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "Token is disabled"})
-			c.Abort()
+			abortUnauthorized(c, "This API key has been disabled.")
 			return
 		}
 
@@ -117,4 +96,20 @@ func Auth(tokenRepo *repository.AccessTokenRepository, logger *slog.Logger) gin.
 
 		c.Next()
 	}
+}
+
+// requestToken 读取访问令牌：优先 Authorization: Bearer，其次 x-api-key
+func requestToken(r *http.Request) string {
+	if scheme, value, ok := strings.Cut(strings.TrimSpace(r.Header.Get("Authorization")), " "); ok && strings.EqualFold(scheme, "Bearer") {
+		if value = strings.TrimSpace(value); value != "" {
+			return value
+		}
+	}
+	return strings.TrimSpace(r.Header.Get("X-Api-Key"))
+}
+
+func abortUnauthorized(c *gin.Context, message string) {
+	endpoint.AbortWithClientError(c, endpoint.ClientError{
+		Status: http.StatusUnauthorized, Message: message, Code: "invalid_api_key", TraceID: GetTraceID(c),
+	})
 }

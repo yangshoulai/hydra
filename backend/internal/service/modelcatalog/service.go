@@ -41,23 +41,21 @@ type SyncResult struct {
 
 // Status 模型库状态
 type Status struct {
-	SourceURL     string      `json:"source_url"`
-	AutoSync      bool        `json:"auto_sync"`
-	IntervalHours int         `json:"interval_hours"`
-	Total         int64       `json:"total"`
-	LastSyncedAt  *time.Time  `json:"last_synced_at"`
-	NextSyncAt    *time.Time  `json:"next_sync_at"`
-	Running       bool        `json:"running"`
-	LastResult    *SyncResult `json:"last_result"`
-	LastError     string      `json:"last_error"`
-	LastErrorAt   *time.Time  `json:"last_error_at"`
+	SourceURL    string      `json:"source_url"`
+	AutoSync     bool        `json:"auto_sync"`
+	Total        int64       `json:"total"`
+	LastSyncedAt *time.Time  `json:"last_synced_at"`
+	NextSyncAt   *time.Time  `json:"next_sync_at"`
+	Running      bool        `json:"running"`
+	LastResult   *SyncResult `json:"last_result"`
+	LastError    string      `json:"last_error"`
+	LastErrorAt  *time.Time  `json:"last_error_at"`
 }
 
 // Settings 模型库同步设置
 type Settings struct {
-	AutoSync      bool   `json:"auto_sync"`
-	IntervalHours int    `json:"interval_hours"`
-	SourceURL     string `json:"source_url"`
+	AutoSync  bool   `json:"auto_sync"`
+	SourceURL string `json:"source_url"`
 }
 
 // Service 模型库同步服务：拉取公开模型库、缓存到本地，并刷新开启自动同步的统一模型。
@@ -110,21 +108,19 @@ func (s *Service) Close() {
 	s.cancel()
 }
 
+// syncInterval 自动同步间隔
+const syncInterval = 24 * time.Hour
+
 // GetSettings 读取同步设置
 func (s *Service) GetSettings(ctx context.Context) Settings {
 	ctx = s.settings.Snapshot(ctx)
-	interval := s.settings.GetInt(ctx, models.SettingModelCatalogSyncInterval, 24)
-	if interval < 1 {
-		interval = 24
-	}
 	sourceURL := strings.TrimSpace(s.settings.GetString(ctx, models.SettingModelCatalogSourceURL, models.DefaultModelCatalogSourceURL))
 	if sourceURL == "" {
 		sourceURL = models.DefaultModelCatalogSourceURL
 	}
 	return Settings{
-		AutoSync:      s.settings.GetBool(ctx, models.SettingModelCatalogAutoSync, true),
-		IntervalHours: interval,
-		SourceURL:     sourceURL,
+		AutoSync:  s.settings.GetBool(ctx, models.SettingModelCatalogAutoSync, true),
+		SourceURL: sourceURL,
 	}
 }
 
@@ -135,9 +131,8 @@ func (s *Service) UpdateSettings(ctx context.Context, settings Settings) error {
 		sourceURL = models.DefaultModelCatalogSourceURL
 	}
 	return s.settings.SetMany(ctx, map[string]string{
-		models.SettingModelCatalogAutoSync:     strconv.FormatBool(settings.AutoSync),
-		models.SettingModelCatalogSyncInterval: strconv.Itoa(settings.IntervalHours),
-		models.SettingModelCatalogSourceURL:    sourceURL,
+		models.SettingModelCatalogAutoSync:  strconv.FormatBool(settings.AutoSync),
+		models.SettingModelCatalogSourceURL: sourceURL,
 	})
 }
 
@@ -149,16 +144,15 @@ func (s *Service) Status(ctx context.Context) (*Status, error) {
 		return nil, err
 	}
 	status := &Status{
-		SourceURL:     settings.SourceURL,
-		AutoSync:      settings.AutoSync,
-		IntervalHours: settings.IntervalHours,
-		Total:         total,
-		LastSyncedAt:  lastSynced,
+		SourceURL:    settings.SourceURL,
+		AutoSync:     settings.AutoSync,
+		Total:        total,
+		LastSyncedAt: lastSynced,
 	}
 	if settings.AutoSync {
 		next := time.Now()
 		if lastSynced != nil {
-			next = lastSynced.Add(time.Duration(settings.IntervalHours) * time.Hour)
+			next = lastSynced.Add(syncInterval)
 		}
 		status.NextSyncAt = &next
 	}
@@ -184,7 +178,7 @@ func (s *Service) SyncIfDue(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if lastSynced != nil && time.Since(*lastSynced) < time.Duration(settings.IntervalHours)*time.Hour {
+	if lastSynced != nil && time.Since(*lastSynced) < syncInterval {
 		return nil
 	}
 	_, err = s.Sync(ctx, "auto")

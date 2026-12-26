@@ -10,7 +10,9 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/yangshoulai/hydra/internal/endpoint"
+	"github.com/yangshoulai/hydra/internal/service/bodyrules"
 	"github.com/yangshoulai/hydra/internal/service/config"
+	"github.com/yangshoulai/hydra/internal/service/convert"
 	"golang.org/x/net/http/httpguts"
 )
 
@@ -46,23 +48,26 @@ func (rb *RequestBuilder) BuildProxyRequest(
 	modifiedBody := originalBody
 
 	// 协议转换：请求体转换为上游协议，并改用上游端点的路径与鉴权方式
-	requestPath := strings.TrimLeft(c.Request.URL.Path, "/")
+	requestPath := c.Request.URL.Path
 	converter, converting := routeResult.converterFor(ep.GetType())
 	if converting {
 		upstreamEp, err := endpoint.Get(converter.UpstreamType())
 		if err != nil {
 			return nil, originalBody, err
 		}
-		converted, err := converter.ConvertRequest(originalBody)
+		converted, err := converter.ConvertRequest(originalBody, routeResult.ChannelModel)
 		if err != nil {
 			return nil, originalBody, err
 		}
 		modifiedBody = converted
 		ep = upstreamEp
-		requestPath = strings.TrimLeft(upstreamEp.GetPath(), "/")
+		requestPath = upstreamEp.GetPath()
+	} else if ep.GetType() == endpoint.TypeAnthropicMessages {
+		modifiedBody = convert.StripConvertedThinking(originalBody)
 	}
-	upstreamURL := strings.TrimRight(routeResult.Channel.BaseURL, "/") + "/" + requestPath
-	if c.Request.URL.RawQuery != "" {
+	upstreamURL := endpoint.JoinURL(routeResult.Channel.BaseURL, requestPath)
+	// 查询参数属于客户端协议（如 ?beta=true），转换后不再适用
+	if c.Request.URL.RawQuery != "" && !converting {
 		upstreamURL += "?" + c.Request.URL.RawQuery
 	}
 
@@ -97,7 +102,7 @@ func (rb *RequestBuilder) BuildProxyRequest(
 	if err != nil {
 		return nil, originalBody, err
 	}
-	if rewritten, changed := applyBodyRules(updatedBody, req.Header.Get("Content-Type"), ep.GetType(), routeResult.Channel.BodyRules); changed {
+	if rewritten, changed := bodyrules.Apply(updatedBody, req.Header.Get("Content-Type"), ep.GetType(), routeResult.Channel.BodyRules); changed {
 		updatedBody = rewritten
 	}
 	if updatedBody != nil {
@@ -190,11 +195,12 @@ func (rb *RequestBuilder) copyHeaders(src, dst *http.Request, defaults map[strin
 
 // IsStreamRequest 判断是否为流式请求
 func (rb *RequestBuilder) IsStreamRequest(body []byte, endpointType string, requestPath string) bool {
-	var reqData map[string]any
+	var reqData struct {
+		Stream any `json:"stream"`
+	}
 	if err := json.Unmarshal(body, &reqData); err != nil {
 		return false
 	}
-
-	stream, ok := reqData["stream"].(bool)
+	stream, ok := reqData.Stream.(bool)
 	return ok && stream
 }

@@ -2,7 +2,6 @@ package modelsync
 
 import (
 	"sort"
-	"strings"
 
 	"github.com/yangshoulai/hydra/internal/models"
 )
@@ -21,7 +20,6 @@ type ModelDiff struct {
 	Type           ModelDiffType              `json:"type"`
 	Model          string                     `json:"model"`
 	ChannelModel   string                     `json:"channel_model"`
-	KeyGroups      []string                   `json:"key_groups"`
 	ExistingConfig *models.ChannelModelConfig `json:"existing_config,omitempty"` // 对于存量模型，包含现有配置
 }
 
@@ -35,137 +33,40 @@ type SyncDiff struct {
 	Diffs               []ModelDiff `json:"diffs"`                 // 差异详情
 }
 
-// DiffCalculator 模型差异计算器
-type DiffCalculator struct{}
-
-// NewDiffCalculator 创建差异计算器
-func NewDiffCalculator() *DiffCalculator {
-	return &DiffCalculator{}
-}
-
-// Calculate 计算上游模型和本地配置的差异
-// upstreamModels: 上游返回的模型列表
-// localConfigs: 本地的模型配置列表
-func (dc *DiffCalculator) Calculate(
-	upstreamModels []string,
-	localConfigs []*models.ChannelModelConfig,
-	upstreamModelGroups map[string][]string,
-) *SyncDiff {
-	// 构建上游模型集合
-	upstreamSet := make(map[string]bool)
-	for _, model := range upstreamModels {
-		upstreamSet[model] = true
-	}
-
-	// 构建本地模型映射（channel_model -> config）
-	localMap := make(map[string]*models.ChannelModelConfig)
+// calculateDiff 计算上游模型和本地配置的差异，按 新增 → 存量 → 移除 排序，同类型按模型名排序
+func calculateDiff(upstreamModels []string, localConfigs []*models.ChannelModelConfig) *SyncDiff {
+	local := make(map[string]*models.ChannelModelConfig, len(localConfigs))
 	for _, config := range localConfigs {
-		localMap[config.ChannelModel] = config
+		local[config.ChannelModel] = config
 	}
-
 	diff := &SyncDiff{
 		TotalUpstreamModels: len(upstreamModels),
 		TotalLocalModels:    len(localConfigs),
-		Diffs:               make([]ModelDiff, 0),
+		Diffs:               make([]ModelDiff, 0, len(upstreamModels)),
 	}
-
-	// 查找新增和存量模型
-	for _, upstreamModel := range upstreamModels {
-		keyGroups := resolveKeyGroups(upstreamModelGroups[upstreamModel], nil)
-		if localConfig, exists := localMap[upstreamModel]; exists {
-			keyGroups = resolveKeyGroups(upstreamModelGroups[upstreamModel], localConfig)
-			// 存量模型
-			diff.Diffs = append(diff.Diffs, ModelDiff{
-				Type:           DiffTypeExisting,
-				Model:          localConfig.Model,
-				ChannelModel:   upstreamModel,
-				KeyGroups:      keyGroups,
-				ExistingConfig: localConfig,
-			})
+	upstream := make(map[string]bool, len(upstreamModels))
+	for _, name := range upstreamModels {
+		upstream[name] = true
+		if config := local[name]; config != nil {
+			diff.Diffs = append(diff.Diffs, ModelDiff{Type: DiffTypeExisting, Model: config.Model, ChannelModel: name, ExistingConfig: config})
 			diff.ExistingCount++
-		} else {
-			// 新增模型
-			diff.Diffs = append(diff.Diffs, ModelDiff{
-				Type:         DiffTypeAdded,
-				Model:        "", // 需要用户手动指定
-				ChannelModel: upstreamModel,
-				KeyGroups:    keyGroups,
-			})
-			diff.AddedCount++
+			continue
 		}
+		diff.Diffs = append(diff.Diffs, ModelDiff{Type: DiffTypeAdded, ChannelModel: name})
+		diff.AddedCount++
 	}
-
-	// 查找移除的模型
-	for upstreamModel, localConfig := range localMap {
-		if !upstreamSet[upstreamModel] {
-			// 本地有但上游没有
-			diff.Diffs = append(diff.Diffs, ModelDiff{
-				Type:           DiffTypeRemoved,
-				Model:          localConfig.Model,
-				ChannelModel:   upstreamModel,
-				KeyGroups:      resolveKeyGroups(nil, localConfig),
-				ExistingConfig: localConfig,
-			})
+	for _, config := range localConfigs {
+		if !upstream[config.ChannelModel] {
+			diff.Diffs = append(diff.Diffs, ModelDiff{Type: DiffTypeRemoved, Model: config.Model, ChannelModel: config.ChannelModel, ExistingConfig: config})
 			diff.RemovedCount++
 		}
 	}
-
-	// 排序：按类型和模型名称排序
-	sortDiffs(diff.Diffs)
-	return diff
-}
-
-func resolveKeyGroups(upstreamGroups []string, localConfig *models.ChannelModelConfig) []string {
-	groups := normalizeKeyGroups(upstreamGroups)
-	if len(groups) == 0 && localConfig != nil {
-		groups = normalizeKeyGroups(localConfig.KeyGroups)
-	}
-	if len(groups) == 0 {
-		return []string{"Default"}
-	}
-	return groups
-}
-
-func normalizeKeyGroups(groups []string) []string {
-	if len(groups) == 0 {
-		return nil
-	}
-	seen := make(map[string]struct{})
-	result := make([]string, 0, len(groups))
-	for _, group := range groups {
-		group = strings.TrimSpace(group)
-		if group == "" {
-			continue
+	order := map[ModelDiffType]int{DiffTypeAdded: 0, DiffTypeExisting: 1, DiffTypeRemoved: 2}
+	sort.SliceStable(diff.Diffs, func(i, j int) bool {
+		if left, right := order[diff.Diffs[i].Type], order[diff.Diffs[j].Type]; left != right {
+			return left < right
 		}
-		if _, ok := seen[group]; ok {
-			continue
-		}
-		seen[group] = struct{}{}
-		result = append(result, group)
-	}
-	sort.Strings(result)
-	return result
-}
-
-// sortDiffs 排序差异列表
-// 顺序: added -> existing -> removed，同类型按模型名排序
-func sortDiffs(diffs []ModelDiff) {
-	sort.Slice(diffs, func(i, j int) bool {
-		// 类型权重
-		typeOrder := map[ModelDiffType]int{
-			DiffTypeAdded:    0,
-			DiffTypeExisting: 1,
-			DiffTypeRemoved:  2,
-		}
-
-		orderI := typeOrder[diffs[i].Type]
-		orderJ := typeOrder[diffs[j].Type]
-
-		if orderI != orderJ {
-			return orderI < orderJ
-		}
-
-		// 同类型按上游模型名排序
-		return diffs[i].ChannelModel < diffs[j].ChannelModel
+		return diff.Diffs[i].ChannelModel < diff.Diffs[j].ChannelModel
 	})
+	return diff
 }

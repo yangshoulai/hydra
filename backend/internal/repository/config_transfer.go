@@ -60,7 +60,6 @@ type ModelConfigBundle struct {
 	Priority      int               `json:"priority"`
 	Status        string            `json:"status"`
 	EndpointTypes []string          `json:"endpoint_types"`
-	KeyGroups     []string          `json:"key_groups"`
 	ProtocolMap   map[string]string `json:"protocol_map,omitempty"`
 	TestPrompt    string            `json:"test_prompt,omitempty"`
 	Remark        string            `json:"remark,omitempty"`
@@ -70,7 +69,6 @@ type ModelConfigBundle struct {
 type KeyBundle struct {
 	Value  string `json:"value"`
 	Status string `json:"status"`
-	Group  string `json:"group"`
 	Remark string `json:"remark,omitempty"`
 }
 
@@ -124,7 +122,7 @@ func (r *ConfigTransferRepository) Export(ctx context.Context, includeSecrets bo
 		item := channelToBundle(channel)
 		if includeSecrets {
 			for _, key := range channel.ChannelKeys {
-				item.Keys = append(item.Keys, KeyBundle{Value: key.ChannelKeyValue, Status: key.Status, Group: key.ChannelKeyGroup, Remark: key.Remark})
+				item.Keys = append(item.Keys, KeyBundle{Value: key.ChannelKeyValue, Status: key.Status, Remark: key.Remark})
 			}
 		}
 		bundle.Channels = append(bundle.Channels, item)
@@ -164,8 +162,8 @@ func channelToBundle(channel models.Channel) ChannelBundle {
 	for _, cfg := range channel.ModelConfigs {
 		item.ModelConfigs = append(item.ModelConfigs, ModelConfigBundle{
 			Model: cfg.Model, ChannelModel: cfg.ChannelModel, Weight: cfg.Weight, Priority: cfg.Priority, Status: cfg.Status,
-			EndpointTypes: models.NormalizeEndpointTypes(cfg.EndpointTypes), KeyGroups: []string(cfg.KeyGroups),
-			ProtocolMap: cfg.ProtocolMap, TestPrompt: cfg.TestPrompt, Remark: cfg.Remark,
+			EndpointTypes: models.NormalizeEndpointTypes(cfg.EndpointTypes),
+			ProtocolMap:   cfg.ProtocolMap, TestPrompt: cfg.TestPrompt, Remark: cfg.Remark,
 		})
 	}
 	return item
@@ -225,7 +223,7 @@ func (r *ConfigTransferRepository) Import(ctx context.Context, bundle *ConfigBun
 					continue
 				}
 				row := models.ChannelKey{ChannelID: channel.ID, ChannelKeyValue: key.Value, Status: firstNonBlank(key.Status, "active"),
-					ChannelKeyGroup: firstNonBlank(key.Group, "Default"), Remark: key.Remark}
+					Remark: key.Remark}
 				if err := tx.Create(&row).Error; err != nil {
 					return fmt.Errorf("导入渠道 %s 的密钥失败: %w", ch.Name, err)
 				}
@@ -333,15 +331,11 @@ func createChannelFromBundle(tx *gorm.DB, ch ChannelBundle) (*models.Channel, er
 		if cfgWeight <= 0 {
 			cfgWeight = weight
 		}
-		keyGroups := cfg.KeyGroups
-		if len(keyGroups) == 0 {
-			keyGroups = []string{"Default"}
-		}
 		row := &models.ChannelModelConfig{
 			ChannelID: channel.ID, Model: firstNonBlank(cfg.Model, cfg.ChannelModel), ChannelModel: cfg.ChannelModel,
 			Weight: cfgWeight, Priority: cfg.Priority, Status: firstNonBlank(cfg.Status, "active"),
-			EndpointTypes: models.NormalizeEndpointTypes(cfg.EndpointTypes), KeyGroups: models.KeyGroups(keyGroups),
-			ProtocolMap: cfg.ProtocolMap, TestPrompt: cfg.TestPrompt, Remark: cfg.Remark,
+			EndpointTypes: models.NormalizeEndpointTypes(cfg.EndpointTypes),
+			ProtocolMap:   cfg.ProtocolMap, TestPrompt: cfg.TestPrompt, Remark: cfg.Remark,
 		}
 		if err := tx.Create(row).Error; err != nil {
 			return nil, err
