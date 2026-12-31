@@ -1,23 +1,19 @@
 <template>
   <n-drawer v-model:show="visible" width="min(1000px, 100vw)" placement="right" :mask-closable="true">
     <n-drawer-content :title="`路由配置 · ${modelName}`" closable>
-      <section class="panel-card">
-        <div class="panel-card__body">
-          <n-data-table
-            size="small"
-            :columns="columns"
-            :data="rows"
-            :loading="loading"
-            :single-line="false"
-            :pagination="false"
-            :row-key="(row: ModelRelatedChannelInfo) => row.config_id"
-            :scroll-x="900"
-          >
-            <template #empty><table-empty :text="loading ? '加载中...' : '还没有渠道提供该模型，请在渠道的「模型」标签页中添加'" /></template>
-          </n-data-table>
-          <p class="form-hint">按优先级从高到低使用，同优先级按权重分配流量；修改后立即生效。</p>
-        </div>
-      </section>
+      <n-data-table
+        size="small"
+        :columns="columns"
+        :data="rows"
+        :loading="loading"
+        :single-line="false"
+        :pagination="false"
+        :row-key="(row: ModelRelatedChannelInfo) => row.config_id"
+        :scroll-x="926"
+      >
+        <template #empty><table-empty :text="loading ? '加载中...' : '还没有渠道提供该模型，请在渠道的「模型」标签页中添加'" /></template>
+      </n-data-table>
+      <p class="form-hint">按优先级从高到低使用，同优先级按权重分配流量；修改后立即生效。</p>
       <ModelTester ref="tester" />
     </n-drawer-content>
   </n-drawer>
@@ -27,7 +23,7 @@
 import TableEmpty from '@/components/TableEmpty.vue'
 import { computed, h, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { type DataTableColumns, NButton, NDataTable, NDrawer, NDrawerContent, NInputNumber, NSpace, NSwitch, NTag } from 'naive-ui'
+import { type DataTableColumns, NDataTable, NDrawer, NDrawerContent, NInputNumber, NSwitch, NTag } from 'naive-ui'
 import { PlayOutline } from '@vicons/ionicons5'
 import EndpointTags from '@/components/EndpointTags.vue'
 import ModelTester from '@/components/channel/ModelTester.vue'
@@ -101,23 +97,25 @@ const columns = computed<DataTableColumns<ModelRelatedChannelInfo>>(() => [
   {
     title: '渠道',
     key: 'channel_name',
-    minWidth: 180,
+    minWidth: 220,
     render: (row) =>
-      h(NSpace, { size: 6, align: 'center', wrap: false }, {
-        default: () => [
-          h(NButton, { text: true, size: 'small', onClick: () => void router.push({ path: '/channels', query: { open: String(row.channel_id) } }) }, { default: () => row.channel_name }),
-          row.channel_status === 'active' ? null : h(NTag, { size: 'small', bordered: false }, { default: () => '渠道已停用' }),
-        ],
-      }),
+      h('div', { class: 'route-channel' }, [
+        h(
+          'button',
+          { class: 'route-channel__name', type: 'button', title: row.channel_name, onClick: () => void router.push({ path: '/channels', query: { open: String(row.channel_id) } }) },
+          row.channel_name,
+        ),
+        row.channel_status === 'active' ? null : h(NTag, { size: 'small', bordered: false, class: 'route-channel__tag' }, { default: () => '渠道已停用' }),
+      ]),
   },
-  { title: '上游模型', key: 'channel_model', width: 180, ellipsis: { tooltip: true } },
+  { title: '上游模型', key: 'channel_model', width: 200, ellipsis: { tooltip: true } },
   { title: '端点', key: 'endpoint_types', width: 200, render: (row) => h(EndpointTags, { types: row.endpoint_types }) },
-  { title: '优先级', key: 'priority', width: 90, render: (row) => numberInput(row, 'priority', -100, 100) },
-  { title: '权重', key: 'weight', width: 90, render: (row) => numberInput(row, 'weight', 1, 1000) },
+  { title: '优先级', key: 'priority', width: 84, render: (row) => numberInput(row, 'priority', -100, 100) },
+  { title: '权重', key: 'weight', width: 84, render: (row) => numberInput(row, 'weight', 1, 1000) },
   {
     title: '启用',
     key: 'config_status',
-    width: 70,
+    width: 64,
     align: 'center',
     render: (row) =>
       h(NSwitch, {
@@ -130,7 +128,7 @@ const columns = computed<DataTableColumns<ModelRelatedChannelInfo>>(() => [
   {
     title: '测试',
     key: 'actions',
-    width: 90,
+    width: 74,
     fixed: 'right',
     align: 'center',
     render: (row) => {
@@ -154,3 +152,33 @@ const columns = computed<DataTableColumns<ModelRelatedChannelInfo>>(() => [
   },
 ])
 </script>
+
+<style scoped>
+:deep(.route-channel) {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+:deep(.route-channel__name) {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:deep(.route-channel__name:hover) {
+  text-decoration: underline;
+}
+
+:deep(.route-channel__tag) {
+  flex-shrink: 0;
+}
+</style>

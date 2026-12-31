@@ -54,13 +54,18 @@ export function draftFromConfig(config: ChannelModelConfig): ModelDraft {
   }
 }
 
-/** 新增一行；统一模型名沿用已存在的大小写写法 */
+/** 按名称查找统一模型，忽略大小写，返回其原有写法 */
+export function findUnifiedModel(name: string, unifiedModels: string[]): string | undefined {
+  const target = name.trim().toLowerCase()
+  return unifiedModels.find((item) => item.toLowerCase() === target)
+}
+
+/** 新增一行；匹配不到已有统一模型时留空，由用户选择，不擅自新建 */
 export function newDraft(channelModel: string, weight: number, unifiedModels: string[] = []): ModelDraft {
   const bare = channelModel.split('/').pop() || channelModel
-  const find = (name: string) => unifiedModels.find((item) => item.toLowerCase() === name.toLowerCase())
   return {
     key: `n${channelModel}`,
-    model: find(channelModel) ?? find(bare) ?? channelModel,
+    model: findUnifiedModel(channelModel, unifiedModels) ?? findUnifiedModel(bare, unifiedModels) ?? '',
     channel_model: channelModel,
     weight,
     priority: 0,
@@ -74,7 +79,7 @@ export function newDraft(channelModel: string, weight: number, unifiedModels: st
 
 function toItem(draft: ModelDraft): ModelConfigItem {
   return {
-    model: draft.model.trim() || draft.channel_model.trim(),
+    model: draft.model.trim(),
     channel_model: draft.channel_model.trim(),
     weight: draft.weight,
     priority: draft.priority,
@@ -128,6 +133,7 @@ export function validateDrafts(drafts: ModelDraft[]): string {
     if (!name) return '存在未填写上游模型名的配置'
     if (seen.has(name)) return `上游模型 ${name} 重复`
     seen.add(name)
+    if (!draft.model.trim()) return `请为上游模型 ${name} 选择统一模型`
     if (!draft.endpoint_types.length) return `模型 ${name} 至少需要一个端点类型`
   }
   return ''

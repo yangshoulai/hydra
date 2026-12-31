@@ -38,7 +38,7 @@ describe('buildModelChanges', () => {
   it('区分新增、更新与删除', () => {
     const second = { ...config, id: 8, channel_model: 'old' }
     const changes = buildModelChanges(
-      [{ ...draftFromConfig(config), weight: 50 }, { ...draftFromConfig(second), removed: true }, newDraft('new', 80), { ...newDraft('dropped', 1), removed: true }],
+      [{ ...draftFromConfig(config), weight: 50 }, { ...draftFromConfig(second), removed: true }, newDraft('new', 80, ['new']), { ...newDraft('dropped', 1), removed: true }],
       [config, second],
     )
     expect(changes?.update_models).toMatchObject([{ id: 7, weight: 50 }])
@@ -49,13 +49,21 @@ describe('buildModelChanges', () => {
 
 it('新增时匹配已有统一模型，忽略大小写与厂商前缀', () => {
   expect(newDraft('OpenAI/GPT-4o', 1, ['gpt-4o']).model).toBe('gpt-4o')
-  expect(newDraft('unknown/x', 1, ['gpt-4o']).model).toBe('unknown/x')
+})
+
+it('匹配不到统一模型时留空，未选择前不能保存', () => {
+  const draft = newDraft('unknown/x', 1, ['gpt-4o'])
+  expect(draft.model).toBe('')
+  expect(validateDrafts([draft])).toContain('选择统一模型')
+  expect(validateDrafts([{ ...draft, model: 'gpt-4o' }])).toBe('')
+  expect(validateDrafts([{ ...draft, removed: true }])).toBe('')
 })
 
 it('校验重复与缺少端点', () => {
-  expect(validateDrafts([newDraft('a', 1), newDraft('a', 1)])).toContain('重复')
-  expect(validateDrafts([{ ...newDraft('a', 1), endpoint_types: [] }])).toContain('端点')
-  expect(validateDrafts([newDraft('a', 1), { ...newDraft('a', 1), removed: true }])).toBe('')
+  const draft = newDraft('a', 1, ['a'])
+  expect(validateDrafts([draft, draft])).toContain('重复')
+  expect(validateDrafts([{ ...draft, endpoint_types: [] }])).toContain('端点')
+  expect(validateDrafts([draft, { ...draft, removed: true }])).toBe('')
 })
 
 it('解析密钥输入', () => {

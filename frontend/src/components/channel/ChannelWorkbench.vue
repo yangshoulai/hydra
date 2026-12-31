@@ -210,7 +210,8 @@ async function save(): Promise<boolean> {
       keyDraft.value = ''
       if (changes) {
         const result = await channelApi.applySync(id, changes)
-        if (result.created_models?.length) feedback.message?.info(`已自动创建统一模型：${result.created_models.join('、')}`)
+        if (result.created_models?.length) feedback.message?.info(`已新建统一模型：${result.created_models.join('、')}`)
+        void modelsPanel.value?.loadUnifiedModels()
       }
     }
     emit('saved')

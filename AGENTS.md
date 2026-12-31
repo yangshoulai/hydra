@@ -64,6 +64,7 @@ UI 框架为 **Naive UI 2.43+**，整体风格黑白极简。下面是几条在�
 
 - ID 70px，状态 86~90px，时间列 160~170px。
 - 名称/主字段用 `minWidth`，其它列用定宽，保证视觉节奏一致。
+- 名称旁带标签的单元格：名称可收缩并省略（`min-width: 0` + `title`），标签 `flex-shrink: 0`，不要用不换行的 `NSpace`，否则会溢出到相邻列；表格至少一列设置 `ellipsis` 以启用固定布局。
 - 操作列（含「测试」「下载」「查看日志」等行内操作所在列）一律 fixed:'right'，弹窗 / 抽屉内的表格同样适用，并设置 `scroll-x`（等于各列宽之和，不要更大，以免出现多余的横向滚动）；宽度 140~170px，操作按钮用 `class="table-action-btn"` + `NTooltip` 圆形图标。
 - 每个 `n-data-table` 都要用 `<template #empty><TableEmpty :text="..." /></template>`（`components/TableEmpty.vue`）说明「为什么为空 / 下一步做什么」，加载中显示「加载中...」。Naive UI 的 `n-data-table` 没有 `locale` 属性，写 `locale.emptyText` 不生效。
 - 行内圆形图标按钮统一用 `utils/tableActions.ts` 的 `renderActionIcon`。时间、耗时、字节统一用 `utils/format.ts`；下载统一用 `services/download.ts`。
@@ -73,6 +74,7 @@ UI 框架为 **Naive UI 2.43+**，整体风格黑白极简。下面是几条在�
 
 - 大页面按功能块拆分：令牌相关放 `components/token/`，设置页子块放 `components/settings/`，可复用的纯函数放 `src/utils/` 并配 `__tests__` 单测。
 - 渠道的新建与编辑只有一个入口 `components/channel/ChannelWorkbench.vue`（连接与密钥 / 模型 / 高级）：选择上游模型、批量测试、路由参数都在其中完成，不要再为渠道模型另建页面或弹窗。
+- 新增渠道模型时只自动匹配已有统一模型（忽略大小写与厂商前缀），匹配不到则留空并在保存时要求选择；新建统一模型必须由用户明确操作（输入新名称或「按上游名称新建」），不要默认用上游模型名建档。
 - 令牌的新建与编辑共用 `components/token/TokenEditorDrawer.vue`。
 - 请求日志：筛选条件的定义与 URL 同步在 `utils/requestLogFilters.ts`，状态 / 失败标签与转换判断在 `utils/requestLog.ts`，列表与详情共用；路由过程展示在 `components/request-logs/`（`logs` 目录名会被 `.gitignore` 与 `.dockerignore` 忽略，不要使用）。
 - 系统设置：`utils/settings.ts` 是字段定义（标题、单位、范围、说明）的唯一来源，新增设置改这里，不要在页面里手写表单项。

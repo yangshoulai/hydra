@@ -36,6 +36,11 @@
       </div>
     </div>
 
+    <div v-if="unmapped.length" class="unmapped-bar">
+      <span>{{ unmapped.length }} 个上游模型还没有选择统一模型</span>
+      <n-button size="tiny" secondary @click="createUnmapped">按上游名称新建</n-button>
+    </div>
+
     <n-data-table
       v-model:checked-row-keys="checked"
       size="small"
@@ -50,7 +55,7 @@
       <template #empty><table-empty :text="keyword ? '没有匹配的模型' : '还没有模型。从上游选择或手动添加后，该渠道才会参与路由'" /></template>
     </n-data-table>
     <p class="form-hint">
-      统一模型是客户端调用时使用的名称，可直接输入新名称，保存时自动建档并匹配模型库价格。优先级数值越大越先使用，同优先级按权重分配流量。
+      统一模型是客户端调用时使用的名称，选择已有模型即可完成映射；输入新名称则会在保存时新建。优先级数值越大越先使用，同优先级按权重分配流量。
     </p>
 
     <UpstreamModelPicker v-model:show="showPicker" :channel-id="channelId" :configured="configuredNames" @select="addModels" />
@@ -70,7 +75,8 @@ import UpstreamModelPicker from '@/components/channel/UpstreamModelPicker.vue'
 import { feedback } from '@/services/feedback'
 import { modelApi } from '@/services/modelService'
 import { useEndpointStore } from '@/stores/endpoint'
-import { newDraft, type ModelDraft } from '@/utils/channelModels'
+import { findUnifiedModel, newDraft, type ModelDraft } from '@/utils/channelModels'
+import { toastApiError } from '@/utils/error'
 import { renderActionIcon } from '@/utils/tableActions'
 
 const drafts = defineModel<ModelDraft[]>('drafts', { required: true })
@@ -88,6 +94,7 @@ const showPicker = ref(false)
 const showEditor = ref(false)
 const editorKeys = ref<string[]>([])
 const unifiedModels = ref<string[]>([])
+const unifiedLoaded = ref(false)
 
 const rows = computed(() => {
   const query = keyword.value.trim().toLowerCase()
@@ -96,10 +103,21 @@ const rows = computed(() => {
 const configuredNames = computed(() => new Set(drafts.value.filter((row) => !row.removed).map((row) => row.channel_model)))
 const editorDraft = computed(() => drafts.value.find((row) => row.key === editorKeys.value[0]) || null)
 const modelOptions = computed(() => unifiedModels.value.map((name) => ({ label: name, value: name })))
+const unmapped = computed(() => drafts.value.filter((row) => !row.removed && !row.model.trim()))
 
 function patch(keys: string[], change: Partial<ModelDraft>) {
   const scope = new Set(keys)
   drafts.value = drafts.value.map((row) => (scope.has(row.key) ? { ...row, ...change } : row))
+}
+
+/** 该行的统一模型尚不存在，保存时会新建 */
+function willCreate(row: ModelDraft) {
+  return unifiedLoaded.value && !row.removed && !!row.model.trim() && !findUnifiedModel(row.model, unifiedModels.value)
+}
+
+function createUnmapped() {
+  const scope = new Set(unmapped.value.map((row) => row.key))
+  drafts.value = drafts.value.map((row) => (scope.has(row.key) ? { ...row, model: row.channel_model } : row))
 }
 
 function endpointName(type: string) {
@@ -125,10 +143,11 @@ const columns = computed<DataTableColumns<ModelDraft>>(() => [
     title: '上游模型',
     key: 'channel_model',
     minWidth: 200,
-    ellipsis: { tooltip: true },
+    // 保留 ellipsis 以启用固定表格布局，否则长模型名会撑宽列、把测试列挤到固定列下面
+    ellipsis: true,
     render: (row) =>
       h('div', { class: 'draft-name' }, [
-        h('span', { class: 'inline-code draft-name__text' }, row.channel_model),
+        h('span', { class: 'inline-code draft-name__text', title: row.channel_model }, row.channel_model),
         row.id || row.removed ? null : h(NTag, { size: 'small', bordered: true }, { default: () => '新增' }),
       ]),
   },
@@ -136,17 +155,19 @@ const columns = computed<DataTableColumns<ModelDraft>>(() => [
     title: '统一模型',
     key: 'model',
     width: 210,
-    render: (row) =>
+    render: (row) => [
       h(NSelect, {
-        value: row.model,
+        value: row.model || null,
         options: modelOptions.value,
         size: 'small',
         filterable: true,
         tag: true,
         disabled: row.removed,
-        placeholder: '客户端使用的模型名',
-        onUpdateValue: (value: string) => patch([row.key], { model: value }),
+        placeholder: '选择统一模型',
+        onUpdateValue: (value: string) => patch([row.key], { model: findUnifiedModel(value, unifiedModels.value) ?? value.trim() }),
       }),
+      willCreate(row) ? h('div', { class: 'draft-create' }, '保存时新建该模型') : null,
+    ],
   },
   {
     title: '端点',
@@ -310,15 +331,22 @@ function reset() {
   tester.value?.reset()
 }
 
+async function loadUnifiedModels() {
+  try {
+    const result = await modelApi.list({ page: 1, page_size: 1000 })
+    unifiedModels.value = result.items.map((item) => item.name)
+    unifiedLoaded.value = true
+  } catch (err) {
+    toastApiError(err, '加载统一模型失败')
+  }
+}
+
 onMounted(() => {
   store.fetchEndpoints().catch(() => undefined)
-  modelApi
-    .list({ page: 1, page_size: 1000 })
-    .then((result) => (unifiedModels.value = result.items.map((item) => item.name)))
-    .catch(() => undefined)
+  void loadUnifiedModels()
 })
 
-defineExpose({ reset, openPicker: () => (showPicker.value = true) })
+defineExpose({ reset, loadUnifiedModels, openPicker: () => (showPicker.value = true) })
 </script>
 
 <style scoped>
@@ -339,6 +367,20 @@ defineExpose({ reset, openPicker: () => (showPicker.value = true) })
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+:deep(.draft-create) {
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--hydra-text-tertiary);
+}
+
+.unmapped-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
 }
 
 :deep(.draft-endpoints) {
